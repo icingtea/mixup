@@ -220,15 +220,47 @@ class BenchRunner:
 
     # -- scenarios -----------------------------------------------------------
 
+    def _residency_sampler(self, stop: threading.Event, samples: list[dict]) -> None:
+        """Poll /store on every node so we capture where experts lived over time."""
+        while not stop.is_set():
+            snap: dict[str, object] = {"t": round(time.time(), 3)}
+            for node, url in self.urls.items():
+                try:
+                    snap[node] = self._get(f"{url}/store", timeout=2)
+                except (requests.RequestException, ValueError):
+                    snap[node] = None
+            samples.append(snap)
+            stop.wait(5)
+
+    @contextlib.contextmanager
+    def _residency_sampling(self, scenario: str, run: int):
+        """Run a residency sampler for the duration of one benchmark run."""
+        stop = threading.Event()
+        samples: list[dict] = []
+        thread = threading.Thread(target=self._residency_sampler, args=(stop, samples), daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=3)
+            if samples:
+                run_dir = self.results_dir / "metrics" / scenario / f"run-{run:03d}"
+                run_dir.mkdir(parents=True, exist_ok=True)
+                (run_dir / "residency.jsonl").write_text(
+                    "\n".join(json.dumps(s) for s in samples)
+                )
+
     def run_generation(self, size_name: str, size: int, runs: int) -> None:
         scenario = f"generation-{size_name}"
         self._announce(scenario, runs)
         leader = self._discover_leader() or self.initial_leader
         url = self.urls[leader]
         for run in range(runs):
-            t0 = time.monotonic()
-            resp = self._generate(url, GEN_PROMPT, size)
-            client_elapsed = time.monotonic() - t0
+            with self._residency_sampling(scenario, run):
+                t0 = time.monotonic()
+                resp = self._generate(url, GEN_PROMPT, size)
+                client_elapsed = time.monotonic() - t0
             record = {
                 "scenario": scenario,
                 "run": run,
@@ -247,23 +279,24 @@ class BenchRunner:
         scenario = "leader-failover"
         self._announce(scenario, runs)
         for run in range(runs):
-            leader = self._discover_leader() or self.initial_leader
-            leader_url = self.urls[leader]
+            with self._residency_sampling(scenario, run):
+                leader = self._discover_leader() or self.initial_leader
+                leader_url = self.urls[leader]
 
-            result: dict = {}
+                result: dict = {}
 
-            def _gen(result: dict = result, leader_url: str = leader_url) -> None:
-                try:
-                    result["resp"] = self._generate(leader_url, GEN_PROMPT, FAILOVER_TOKENS)
-                except requests.RequestException as exc:
-                    result["error"] = str(exc)
+                def _gen(result: dict = result, leader_url: str = leader_url) -> None:
+                    try:
+                        result["resp"] = self._generate(leader_url, GEN_PROMPT, FAILOVER_TOKENS)
+                    except requests.RequestException as exc:
+                        result["error"] = str(exc)
 
-            t = threading.Thread(target=_gen, daemon=True)
-            t.start()
-            time.sleep(MID_GEN_DELAY)
-            self._stop(leader)
-            new_leader, failover_time = self._poll_new_leader(exclude=leader)
-            t.join(timeout=10)
+                t = threading.Thread(target=_gen, daemon=True)
+                t.start()
+                time.sleep(MID_GEN_DELAY)
+                self._stop(leader)
+                new_leader, failover_time = self._poll_new_leader(exclude=leader)
+                t.join(timeout=10)
             record = {
                 "scenario": scenario,
                 "run": run,
@@ -282,22 +315,23 @@ class BenchRunner:
         scenario = f"expert-failover-{expert}"
         self._announce(scenario, runs)
         for run in range(runs):
-            leader = self._discover_leader() or self.initial_leader
-            leader_url = self.urls[leader]
+            with self._residency_sampling(scenario, run):
+                leader = self._discover_leader() or self.initial_leader
+                leader_url = self.urls[leader]
 
-            def _gen(leader_url: str = leader_url) -> None:
-                with contextlib.suppress(requests.RequestException):
-                    requests.post(
-                        f"{leader_url}/generate",
-                        json={"prompt": GEN_PROMPT, "max_new_tokens": FAILOVER_TOKENS},
-                        timeout=FAILOVER_TOKENS * 5,
-                    )
+                def _gen(leader_url: str = leader_url) -> None:
+                    with contextlib.suppress(requests.RequestException):
+                        requests.post(
+                            f"{leader_url}/generate",
+                            json={"prompt": GEN_PROMPT, "max_new_tokens": FAILOVER_TOKENS},
+                            timeout=FAILOVER_TOKENS * 5,
+                        )
 
-            t = threading.Thread(target=_gen, daemon=True)
-            t.start()
-            time.sleep(MID_GEN_DELAY)
-            self._stop(expert)
-            death_time = self._poll_expert_experts(expert, want="zero")
+                t = threading.Thread(target=_gen, daemon=True)
+                t.start()
+                time.sleep(MID_GEN_DELAY)
+                self._stop(expert)
+                death_time = self._poll_expert_experts(expert, want="zero")
             record = {
                 "scenario": scenario,
                 "run": run,
@@ -315,10 +349,11 @@ class BenchRunner:
         scenario = f"rejoin-{expert}"
         self._announce(scenario, runs)
         for run in range(runs):
-            self._stop(expert)
-            self._poll_expert_experts(expert, want="zero")
-            self._start(expert)
-            rejoin_time = self._poll_expert_experts(expert, want="some")
+            with self._residency_sampling(scenario, run):
+                self._stop(expert)
+                self._poll_expert_experts(expert, want="zero")
+                self._start(expert)
+                rejoin_time = self._poll_expert_experts(expert, want="some")
             record = {
                 "scenario": scenario,
                 "run": run,
@@ -333,26 +368,27 @@ class BenchRunner:
         self._announce(scenario, runs)
         experts = [n for n in self.nodes if n != self.initial_leader]
         for run in range(runs):
-            leader = self._discover_leader() or self.initial_leader
-            leader_url = self.urls[leader]
+            with self._residency_sampling(scenario, run):
+                leader = self._discover_leader() or self.initial_leader
+                leader_url = self.urls[leader]
 
-            def _gen(leader_url: str = leader_url) -> None:
-                with contextlib.suppress(requests.RequestException):
-                    requests.post(
-                        f"{leader_url}/generate",
-                        json={"prompt": GEN_PROMPT, "max_new_tokens": 128},
-                        timeout=600,
-                    )
+                def _gen(leader_url: str = leader_url) -> None:
+                    with contextlib.suppress(requests.RequestException):
+                        requests.post(
+                            f"{leader_url}/generate",
+                            json={"prompt": GEN_PROMPT, "max_new_tokens": 128},
+                            timeout=600,
+                        )
 
-            t = threading.Thread(target=_gen, daemon=True)
-            t.start()
-            time.sleep(MID_GEN_DELAY)
-            for expert in experts:
-                self._stop(expert)
-            # leader should run solo; measure time until routing has only the leader
-            t0 = time.monotonic()
-            self._poll_expert_experts(experts[0], want="zero")
-            solo_time = time.monotonic() - t0
+                t = threading.Thread(target=_gen, daemon=True)
+                t.start()
+                time.sleep(MID_GEN_DELAY)
+                for expert in experts:
+                    self._stop(expert)
+                # leader should run solo; measure time until routing has only the leader
+                t0 = time.monotonic()
+                self._poll_expert_experts(experts[0], want="zero")
+                solo_time = time.monotonic() - t0
             record = {
                 "scenario": scenario,
                 "run": run,
