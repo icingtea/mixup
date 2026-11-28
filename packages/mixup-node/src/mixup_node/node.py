@@ -70,7 +70,7 @@ partition. This is what heals the mutual-death / "no peer to ping" livelock."""
 REPLAN_MIN_TOKENS = 50
 """Minimum observed tokens before the leader re-places experts from activation stats."""
 
-REPLAN_INTERVAL_TOKENS = 200
+REPLAN_INTERVAL_TOKENS = 50
 """Re-evaluate placement every this many observed tokens (after the first re-plan)."""
 
 
