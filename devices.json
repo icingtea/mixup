@@ -29,7 +29,7 @@
     "kv_sync_every": 5,
     "predictor_kind": "mlp",
     "max_new_tokens": 500,
-    "temperature": 0.7,
+    "temperature": 0.2,
     "top_k": 50
   },
   "profiles": {
