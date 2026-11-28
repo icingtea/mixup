@@ -795,15 +795,15 @@ class Node:
         text = self.tokenizer.decode(generated_ids)
         logger.info("generated: %s", text)
 
-        # Phase 5: replicate the commit log to followers and advance the committed
-        # watermark on majority-ack before returning (commit-before-emit).
-        committed = self._replicate_commit(
-            past, nxt.item(), prompt_list + generated_ids, max_new_tokens
-        )
-        if committed < generated:
-            logger.warning(
-                "commit quorum: only %d/%d tokens committed", committed, generated
-            )
+        # Phase 5: replicate the commit log + aligned KV snapshot in the background. The
+        # warm KV snapshot (synced every 5 tokens) is what a successor resumes from, so the
+        # commit watermark is not on the response path — return the text immediately instead
+        # of stalling on a multi-MB base64 serialize + push to the slow ARM followers.
+        threading.Thread(
+            target=self._replicate_commit,
+            args=(past, nxt.item(), prompt_list + generated_ids, max_new_tokens),
+            daemon=True,
+        ).start()
 
         # Phase 2/4 coarse loop: re-place experts periodically as activation stats drift.
         # The placement objective amortizes churn, so re-planning only moves experts when
