@@ -792,7 +792,11 @@ class Node:
             if name == self.name:
                 continue
             with contextlib.suppress(RequestException):
-                requests.post(f"{self.resolver.http(name)}/kv", data=payload, timeout=5)
+                # Generous timeout: the KV cache grows with the generation and can be tens
+                # of MB (base64) by the end, which a slow ARM follower can't always ingest
+                # in a few seconds. This runs on a background thread, so a slow/dead peer
+                # never stalls generation.
+                requests.post(f"{self.resolver.http(name)}/kv", data=payload, timeout=60)
 
     def store_kv(self, body: bytes) -> None:
         """Store a warm KV-cache snapshot from the leader (freshest wins).

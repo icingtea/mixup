@@ -14,6 +14,7 @@ import time
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 from transformers import GraniteMoeConfig
 
 from mixup_core.constants import INTERNAL_PORT, MODEL_DIR
@@ -54,7 +55,13 @@ def build_app(node: Node) -> FastAPI:
 
     @app.post("/kv")
     async def kv(request: Request) -> dict:
-        node.store_kv(await request.body())
+        try:
+            body = await request.body()
+        except ClientDisconnect:
+            # The leader timed out its KV push (or died) mid-body. Ignore it — we keep the
+            # last complete snapshot. Returning is a no-op: the client is already gone.
+            return {"ok": False}
+        node.store_kv(body)
         return {"ok": True}
 
     @app.post("/commit")
