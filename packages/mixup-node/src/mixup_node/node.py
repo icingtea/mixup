@@ -676,9 +676,14 @@ class Node:
         assert self.model is not None and self.tokenizer is not None
         assert self.dispatcher is not None
         logger.info("request: prompt=%r max_new_tokens=%d", prompt, max_new_tokens)
-        self.dispatcher.wait_for_experts()
+        # Local refs: a leadership transfer (yield) can clear self.model/dispatcher on a
+        # concurrent thread mid-generation; the in-flight generation keeps running on the
+        # captured objects and completes gracefully instead of crashing with NoneType.
+        model = self.model
+        dispatcher = self.dispatcher
+        dispatcher.wait_for_experts()
 
-        device = self.model.device
+        device = model.device
         # Apply the Granite chat template (the model is instruct-tuned; a bare prompt
         # produces degenerate output). Falls back to raw tokenization if templating fails.
         try:
@@ -732,7 +737,7 @@ class Node:
             remaining = max_new_tokens
 
         metrics = MetricsCollector(self.name, prompt, max_new_tokens)
-        self.dispatcher.metrics = metrics
+        dispatcher.metrics = metrics
 
         eos = self.tokenizer.eos_token_id
         temperature = getattr(self.env.config, "temperature", 0.7)
@@ -740,7 +745,7 @@ class Node:
         start = time.perf_counter()
         with torch.no_grad():
             if past is None:
-                out = self.model(input_ids=prompt_ids, cache=None, use_cache=True)
+                out = model(input_ids=prompt_ids, cache=None, use_cache=True)
                 past = out.cache
                 nxt = sample_token(out.logits[:, -1, :], temperature, top_k)
             for _ in range(remaining):
@@ -764,7 +769,7 @@ class Node:
                     epoch = self.engine.view.members[self.name].epoch
                     self._commit.append(epoch, nxt.item(), self._kv_seq)
                     self._commit.record_ack(self._commit.log.next_index - 1, self.name)
-                out = self.model(input_ids=nxt.unsqueeze(0), cache=past, use_cache=True)
+                out = model(input_ids=nxt.unsqueeze(0), cache=past, use_cache=True)
                 past = out.cache
                 nxt = sample_token(out.logits[:, -1, :], temperature, top_k)
 
@@ -776,7 +781,7 @@ class Node:
 
         metrics.record_generation(tokens=generated, total=elapsed, tok_per_sec=throughput)
         metrics.close()
-        self.dispatcher.metrics = None
+        dispatcher.metrics = None
 
         logger.info(
             "benchmark: generated_tokens=%d generation_seconds=%.3f dense_seconds=%.3f "
