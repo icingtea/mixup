@@ -5,6 +5,7 @@ recomputed with a ``//``/``%`` heuristic, so the routing table can never disagre
 with the config.
 """
 
+from .devices import DeviceProfile, ExecutionType
 from .runtime import ClusterView, MemberState, RoutingEntry, RoutingTable
 from .types import ExpertId, ExpertRoute, StartupConfig
 
@@ -61,11 +62,13 @@ def routing_table_from_config(config: StartupConfig) -> RoutingTable:
     return RoutingTable(epoch=0, assignment=assignment)
 
 
-def cluster_view_from_config(config: StartupConfig) -> ClusterView:
+def cluster_view_from_config(
+    config: StartupConfig, profiles: dict[str, DeviceProfile] | None = None
+) -> ClusterView:
     """Build the initial live view (members + routing) from the startup layout.
 
-    Priorities are derived from roster order (earlier = higher), so the initial leader
-    is the highest-priority member.
+    Priorities are derived from roster order (earlier = higher), with a large bonus for
+    GPU nodes so a returning GPU node always outranks a CPU node in a leader election.
     """
     n = len(config.nodes)
     members = {
@@ -74,9 +77,19 @@ def cluster_view_from_config(config: StartupConfig) -> ClusterView:
             role=config.initial_role(name),
             epoch=0,
             incarnation=1,
-            priority=n - index,
+            priority=(n - index) + _gpu_priority(name, profiles),
             owned_experts=list(config.experts.get(name, [])),
         )
         for index, name in enumerate(config.nodes)
     }
     return ClusterView(members=members, routing=routing_table_from_config(config))
+
+
+def _gpu_priority(name: str, profiles: dict[str, DeviceProfile] | None) -> int:
+    """A large priority bonus for GPU nodes (else 0), so they win leader elections."""
+    if profiles is None:
+        return 0
+    profile = profiles.get(name)
+    if profile is not None and profile.execution == ExecutionType.GPU:
+        return 1000
+    return 0

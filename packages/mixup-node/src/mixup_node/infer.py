@@ -86,7 +86,9 @@ def build_app(node: Node) -> FastAPI:
     @app.post("/leader")
     async def leader_announce(request: Request) -> dict:
         data = await request.json()
-        node.accept_leader(data["node_id"], data["epoch"])
+        # accept_leader may load the dense model (a leadership transfer to this node),
+        # which is GIL-heavy; offload it so /gossip stays live.
+        await run_in_threadpool(node.accept_leader, data["node_id"], data["epoch"])
         return {"ok": True}
 
     @app.post("/routing")
@@ -240,7 +242,7 @@ def start() -> None:
     env = load_node_env()
     model_config = _model_config()
     validate_partition(env.config, model_config.num_local_experts or 0)
-    view = cluster_view_from_config(env.config)
+    view = cluster_view_from_config(env.config, profiles=env.profiles)
     # Fresh incarnation per boot (time-based): a restarted node is distinguishable from
     # its prior self, so peers revive it instead of treating its revival as stale gossip.
     me = view.members[env.container_name]

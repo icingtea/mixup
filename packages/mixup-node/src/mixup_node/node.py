@@ -522,11 +522,17 @@ class Node:
         return new_table
 
     def accept_leader(self, node_id: str, epoch: int) -> None:
-        """Adopt an announced leader (from another node's POST /leader)."""
+        """Adopt an announced leader (from another node's POST /leader).
+
+        If this node is the newly-announced leader (a leadership transfer after a
+        higher-priority node rejoined), load the dense model and take over.
+        """
         new_view = self.engine.mutate(lambda v: apply_leader_announcement(v, node_id, epoch))
         me = new_view.members.get(self.name)
         if me is not None:
             self.role = me.role
+        if self.role == NodeRole.LEADER and self.model is None:
+            self._become_leader()
 
     def _declare_rejoin(self) -> None:
         """Tell the leader we're back, so it rebalances and hands us a share of experts."""
@@ -571,6 +577,7 @@ class Node:
                 logger.info(
                     "%s: rebalanced after %s rejoined (via replan)", self.name, node_id
                 )
+                self._maybe_yield_leadership(node_id)
                 return
             # The churn-aware planner may leave the rejoined node with zero experts
             # (it re-homed them during the failover and amortizes the move cost over a
@@ -591,6 +598,38 @@ class Node:
         new_view = self.engine.mutate(_rebalance)
         broadcast_routing(new_view, self.name, self.resolver)
         logger.info("%s: rebalanced after %s rejoined", self.name, node_id)
+        self._maybe_yield_leadership(node_id)
+
+    def _maybe_yield_leadership(self, node_id: str) -> None:
+        """Hand leadership to a rejoined node that outranks us (e.g. a returning GPU)."""
+        me = self.engine.view.members.get(self.name)
+        rejoined = self.engine.view.members.get(node_id)
+        if (
+            self.role == NodeRole.LEADER
+            and me is not None
+            and rejoined is not None
+            and rejoined.priority > me.priority
+        ):
+            self._yield_leadership(node_id)
+
+    def _yield_leadership(self, new_leader: str) -> None:
+        """Step down as leader and announce ``new_leader`` so it takes over."""
+        logger.info("%s: yielding leadership to higher-priority %s", self.name, new_leader)
+        self.ready = False
+        self.model = None
+        self.dispatcher = None
+        self.role = NodeRole.EXPERT
+        view = self.engine.mutate(lambda v: promote(v, new_leader))
+        epoch = view.members[new_leader].epoch
+        for name in view.members:
+            if name == self.name:
+                continue
+            with contextlib.suppress(RequestException):
+                requests.post(
+                    f"{self.resolver.http(name)}/leader",
+                    json={"node_id": new_leader, "epoch": epoch},
+                    timeout=5,
+                )
 
     def _announce_leader(self) -> None:
         """Tell every other node we are the leader, so they poll us (and can fail over again)."""

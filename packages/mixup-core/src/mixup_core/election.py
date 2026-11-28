@@ -13,13 +13,14 @@ from .types import MemberStatus, NodeId, NodeRole
 def elect(view: ClusterView) -> NodeId | None:
     """Return the node that should be leader, or ``None`` if no member is alive.
 
-    The rank ``(kv_seq, priority, node_id)`` is a total order, so the winner is
-    deterministic even when two nodes disagree on message order.
+    The rank ``(priority, kv_seq, node_id)`` is a total order, so the winner is
+    deterministic even when two nodes disagree on message order. ``priority`` first means
+    a higher-tier node (a GPU) is preferred over the most up-to-date CPU node.
     """
     alive = [m for m in view.members.values() if m.status == MemberStatus.ALIVE]
     if not alive:
         return None
-    return max(alive, key=lambda m: (m.kv_seq, m.priority, m.node_id)).node_id
+    return max(alive, key=lambda m: (m.priority, m.kv_seq, m.node_id)).node_id
 
 
 def leader_projection(view: ClusterView) -> LeaderProjection:

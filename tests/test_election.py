@@ -33,14 +33,14 @@ def _view(*members: MemberState) -> ClusterView:
     return ClusterView(members={m.node_id: m for m in members})
 
 
-def test_elect_prefers_freshest_kv_seq() -> None:
+def test_elect_prefers_highest_priority() -> None:
     view = _view(_member("a", priority=10, kv_seq=2), _member("b", priority=1, kv_seq=9))
-    assert elect(view) == "b"
+    assert elect(view) == "a"  # priority first: "a" wins despite a stale kv_seq
 
 
-def test_elect_tie_breaks_by_priority_then_id() -> None:
+def test_elect_tie_breaks_by_kv_seq_then_id() -> None:
     view = _view(_member("b", priority=5, kv_seq=3), _member("a", priority=5, kv_seq=3))
-    assert elect(view) == "b"  # same kv_seq, same priority -> higher node_id
+    assert elect(view) == "b"  # same priority, same kv_seq -> higher node_id
 
 
 def test_elect_ignores_dead() -> None:
