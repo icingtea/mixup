@@ -187,11 +187,14 @@ class BenchRunner:
             time.sleep(1)
         return False
 
-    def _wait_converged(self, timeout: float = 180.0) -> bool:
-        """Wait until every node is ready and the routing covers every expert.
+    def _wait_converged(self, timeout: float = 180.0, min_experts_per_node: int = 1) -> bool:
+        """Wait until every node is ready, the routing covers every expert, and every node
+        owns at least ``min_experts_per_node`` experts.
 
-        Fault-injection runs must start from a clean state, otherwise a previous run's
-        rebalance/leadership change makes the measured death/failover time meaningless.
+        Fault-injection runs must start from a clean *and balanced* state. If a node ends
+        up owning zero experts (e.g. after a replan moved everything onto the GPUs), the
+        next fault run would kill an already-empty node and record a ~0s "death" — an
+        artifact, not a real failover measurement.
         """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -201,7 +204,17 @@ class BenchRunner:
                     time.sleep(1)
                     continue
                 routing = self._get(f"{self.urls[leader]}/routing", timeout=3)
-                if len(routing.get("assignment", {})) != self.num_experts:
+                assignment = routing.get("assignment", {})
+                if len(assignment) != self.num_experts:
+                    time.sleep(1)
+                    continue
+                owners: dict[str, int] = {}
+                for entry in assignment.values():
+                    node = entry.get("node")
+                    owners[node] = owners.get(node, 0) + 1
+                # every node must own at least ``min_experts_per_node`` experts, so a
+                # later kill targets a node that actually holds experts.
+                if any(owners.get(node, 0) < min_experts_per_node for node in self.nodes):
                     time.sleep(1)
                     continue
                 all_ready = True
