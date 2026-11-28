@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--prompt", default="What is mixture of experts?")
     parser.add_argument("--max-new-tokens", type=int, default=50)
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
 
     commands = {"up", "down", "status", "render", "doctor", "bench", "bench-status"}
     if args.command_or_config in commands:
@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     if command == "bench":
         from .bench import main as bench_main
 
-        return bench_main([config_path])
+        return bench_main([config_path, *extra])
     if command == "bench-status":
         from .bench import status as bench_status
 

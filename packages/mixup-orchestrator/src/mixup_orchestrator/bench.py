@@ -30,13 +30,22 @@ LEDGER_DIR = Path("var/ledger")
 
 GENERATION_SIZES = {"small": 32, "medium": 128, "large": 512}
 GENERATION_RUNS = {"small": 15, "medium": 10, "large": 5}
-FAILOVER_RUNS = 3
+FAILOVER_RUNS = 15
+FAILOVER_SCENARIOS = [
+    "leader-failover",
+    "expert-failover-gpu-1",
+    "expert-failover-cpu-0",
+    "rejoin-cpu-1",
+    "kill-all-experts",
+]
 GEN_PROMPT = (
     "Write a detailed technical essay explaining the seven layers of the OSI model "
     "in order, covering the purpose and a real example protocol for each layer."
 )
-FAILOVER_TOKENS = 512
-MID_GEN_DELAY = 30.0  # seconds into a generation before we inject a fault
+# Failover is always measured under a medium-sized in-flight request, so the kill
+# lands mid-generation (128 tokens >> MID_GEN_DELAY of generation time).
+FAILOVER_TOKENS = 128
+MID_GEN_DELAY = 20.0  # seconds into a generation before we inject a fault
 
 
 class BenchRunner:
@@ -120,11 +129,16 @@ class BenchRunner:
     # -- polling (timed) helpers --------------------------------------------
 
     def _poll_new_leader(
-        self, exclude: str, timeout: float = 180.0
+        self, exclude: str, start: float, timeout: float = 180.0
     ) -> tuple[str | None, float]:
-        """Poll until a node (other than ``exclude``) is leader and ready."""
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < timeout:
+        """Poll until a node (other than ``exclude``) is leader and ready.
+
+        ``start`` is the kill timestamp, so the returned elapsed is the *failover time*:
+        from the moment the leader was killed to when the new leader takes charge (ready
+        to serve).
+        """
+        deadline = start + timeout
+        while time.monotonic() < deadline:
             for node, url in self.urls.items():
                 if node == exclude:
                     continue
@@ -132,16 +146,22 @@ class BenchRunner:
                     proj = self._get(f"{url}/leader", timeout=2)
                     ready = self._get(f"{url}/health", timeout=2).get("ready")
                     if proj.get("leader") == node and ready:
-                        return node, time.monotonic() - t0
+                        return node, time.monotonic() - start
                 except (requests.RequestException, ValueError):
                     pass
             time.sleep(1)
-        return None, time.monotonic() - t0
+        return None, time.monotonic() - start
 
-    def _poll_expert_experts(self, expert: str, want: str, timeout: float = 120.0) -> float:
-        """Poll the leader's /routing until ``expert`` has ``want`` ('zero'|'some') experts."""
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < timeout:
+    def _poll_expert_experts(
+        self, expert: str, want: str, start: float, timeout: float = 120.0
+    ) -> float:
+        """Poll the leader's /routing until ``expert`` has ``want`` ('zero'|'some').
+
+        ``start`` is the kill (or restart) timestamp, so the returned elapsed is the
+        *expert death* or *rejoin* time measured from the event.
+        """
+        deadline = start + timeout
+        while time.monotonic() < deadline:
             try:
                 leader = self._discover_leader() or self.initial_leader
                 routing = self._get(f"{self.urls[leader]}/routing", timeout=3)
@@ -149,11 +169,11 @@ class BenchRunner:
                     1 for e in routing.get("assignment", {}).values() if e.get("node") == expert
                 )
                 if (want == "zero" and count == 0) or (want == "some" and count > 0):
-                    return time.monotonic() - t0
+                    return time.monotonic() - start
             except (requests.RequestException, ValueError):
                 pass
             time.sleep(0.5)
-        return time.monotonic() - t0
+        return time.monotonic() - start
 
     def _wait_ready(self, node: str, timeout: float = 180.0) -> bool:
         url = self.urls[node]
@@ -320,16 +340,22 @@ class BenchRunner:
                 result: dict = {}
 
                 def _gen(result: dict = result, leader_url: str = leader_url) -> None:
+                    t0 = time.monotonic()
                     try:
                         result["resp"] = self._generate(leader_url, GEN_PROMPT, FAILOVER_TOKENS)
+                        result["completed"] = True
                     except requests.RequestException as exc:
                         result["error"] = str(exc)
+                        result["completed"] = False
+                    finally:
+                        result["in_flight_seconds"] = round(time.monotonic() - t0, 3)
 
                 t = threading.Thread(target=_gen, daemon=True)
                 t.start()
                 time.sleep(MID_GEN_DELAY)
+                t_kill = time.monotonic()
                 self._stop(leader)
-                new_leader, failover_time = self._poll_new_leader(exclude=leader)
+                new_leader, failover_time = self._poll_new_leader(exclude=leader, start=t_kill)
                 t.join(timeout=10)
             record = {
                 "scenario": scenario,
@@ -338,6 +364,8 @@ class BenchRunner:
                 "new_leader": new_leader,
                 "failover_seconds": round(failover_time, 3),
                 "generation_error": result.get("error"),
+                "in_flight_completed": result.get("completed"),
+                "in_flight_seconds": result.get("in_flight_seconds"),
             }
             self._finish_run(record, scenario, run)
             # restore the killed leader and wait for routing to reconverge
@@ -352,28 +380,42 @@ class BenchRunner:
                 leader = self._discover_leader() or self.initial_leader
                 leader_url = self.urls[leader]
 
-                def _gen(leader_url: str = leader_url) -> None:
-                    with contextlib.suppress(requests.RequestException):
+                result: dict = {}
+
+                def _gen(result: dict = result, leader_url: str = leader_url) -> None:
+                    t0 = time.monotonic()
+                    try:
                         requests.post(
                             f"{leader_url}/generate",
                             json={"prompt": GEN_PROMPT, "max_new_tokens": FAILOVER_TOKENS},
                             timeout=FAILOVER_TOKENS * 5,
                         )
+                        result["completed"] = True
+                    except requests.RequestException as exc:
+                        result["error"] = str(exc)
+                        result["completed"] = False
+                    finally:
+                        result["in_flight_seconds"] = round(time.monotonic() - t0, 3)
 
                 t = threading.Thread(target=_gen, daemon=True)
                 t.start()
                 time.sleep(MID_GEN_DELAY)
+                t_kill = time.monotonic()
                 self._stop(expert)
-                death_time = self._poll_expert_experts(expert, want="zero")
+                death_time = self._poll_expert_experts(expert, want="zero", start=t_kill)
             record = {
                 "scenario": scenario,
                 "run": run,
                 "killed_expert": expert,
                 "expert_death_seconds": round(death_time, 3),
+                "generation_error": result.get("error"),
+                "in_flight_completed": result.get("completed"),
+                "in_flight_seconds": result.get("in_flight_seconds"),
             }
             self._finish_run(record, scenario, run)
+            t_rejoin = time.monotonic()
             self._start(expert)
-            rejoin_time = self._poll_expert_experts(expert, want="some")
+            rejoin_time = self._poll_expert_experts(expert, want="some", start=t_rejoin)
             self._state["scenarios"][scenario][f"rejoin_seconds_run_{run}"] = round(rejoin_time, 3)
             self.state_path.write_text(json.dumps(self._state, indent=2))
             self._wait_converged()
@@ -383,15 +425,43 @@ class BenchRunner:
         self._announce(scenario, runs)
         for run in range(runs):
             with self._residency_sampling(scenario, run):
+                leader = self._discover_leader() or self.initial_leader
+                leader_url = self.urls[leader]
+
+                result: dict = {}
+
+                def _gen(result: dict = result, leader_url: str = leader_url) -> None:
+                    t0 = time.monotonic()
+                    try:
+                        requests.post(
+                            f"{leader_url}/generate",
+                            json={"prompt": GEN_PROMPT, "max_new_tokens": FAILOVER_TOKENS},
+                            timeout=FAILOVER_TOKENS * 5,
+                        )
+                        result["completed"] = True
+                    except requests.RequestException as exc:
+                        result["error"] = str(exc)
+                        result["completed"] = False
+                    finally:
+                        result["in_flight_seconds"] = round(time.monotonic() - t0, 3)
+
+                t = threading.Thread(target=_gen, daemon=True)
+                t.start()
+                time.sleep(MID_GEN_DELAY)
+                t_kill = time.monotonic()
                 self._stop(expert)
-                self._poll_expert_experts(expert, want="zero")
+                self._poll_expert_experts(expert, want="zero", start=t_kill)
+                t_rejoin = time.monotonic()
                 self._start(expert)
-                rejoin_time = self._poll_expert_experts(expert, want="some")
+                rejoin_time = self._poll_expert_experts(expert, want="some", start=t_rejoin)
             record = {
                 "scenario": scenario,
                 "run": run,
                 "expert": expert,
                 "rejoin_seconds": round(rejoin_time, 3),
+                "generation_error": result.get("error"),
+                "in_flight_completed": result.get("completed"),
+                "in_flight_seconds": result.get("in_flight_seconds"),
             }
             self._finish_run(record, scenario, run)
             self._wait_converged()
@@ -405,28 +475,40 @@ class BenchRunner:
                 leader = self._discover_leader() or self.initial_leader
                 leader_url = self.urls[leader]
 
-                def _gen(leader_url: str = leader_url) -> None:
-                    with contextlib.suppress(requests.RequestException):
+                result: dict = {}
+
+                def _gen(result: dict = result, leader_url: str = leader_url) -> None:
+                    t0 = time.monotonic()
+                    try:
                         requests.post(
                             f"{leader_url}/generate",
-                            json={"prompt": GEN_PROMPT, "max_new_tokens": 128},
+                            json={"prompt": GEN_PROMPT, "max_new_tokens": FAILOVER_TOKENS},
                             timeout=600,
                         )
+                        result["completed"] = True
+                    except requests.RequestException as exc:
+                        result["error"] = str(exc)
+                        result["completed"] = False
+                    finally:
+                        result["in_flight_seconds"] = round(time.monotonic() - t0, 3)
 
                 t = threading.Thread(target=_gen, daemon=True)
                 t.start()
                 time.sleep(MID_GEN_DELAY)
+                t_kill = time.monotonic()
                 for expert in experts:
                     self._stop(expert)
                 # leader should run solo; measure time until routing has only the leader
-                t0 = time.monotonic()
-                self._poll_expert_experts(experts[0], want="zero")
-                solo_time = time.monotonic() - t0
+                self._poll_expert_experts(experts[0], want="zero", start=t_kill)
+                solo_time = time.monotonic() - t_kill
             record = {
                 "scenario": scenario,
                 "run": run,
                 "killed": experts,
                 "solo_seconds": round(solo_time, 3),
+                "generation_error": result.get("error"),
+                "in_flight_completed": result.get("completed"),
+                "in_flight_seconds": result.get("in_flight_seconds"),
             }
             self._finish_run(record, scenario, run)
             for expert in experts:
@@ -435,16 +517,14 @@ class BenchRunner:
 
     # -- orchestration -------------------------------------------------------
 
-    def run_all(self, scenarios: list[str] | None = None) -> None:
+    def run_all(
+        self, scenarios: list[str] | None = None, failover_runs: int = FAILOVER_RUNS
+    ) -> None:
         order = scenarios or [
             "generation-small",
             "generation-medium",
             "generation-large",
-            "leader-failover",
-            "expert-failover-gpu-1",
-            "expert-failover-cpu-0",
-            "rejoin-cpu-1",
-            "kill-all-experts",
+            *FAILOVER_SCENARIOS,
         ]
         for scenario in order:
             logger.info("=== starting scenario: %s ===", scenario)
@@ -455,13 +535,13 @@ class BenchRunner:
             elif scenario == "generation-large":
                 self.run_generation("large", GENERATION_SIZES["large"], GENERATION_RUNS["large"])
             elif scenario == "leader-failover":
-                self.run_leader_failover(FAILOVER_RUNS)
+                self.run_leader_failover(failover_runs)
             elif scenario.startswith("expert-failover-"):
-                self.run_expert_failover(scenario.split("-", 2)[2], FAILOVER_RUNS)
+                self.run_expert_failover(scenario.split("-", 2)[2], failover_runs)
             elif scenario.startswith("rejoin-"):
-                self.run_rejoin(scenario.split("-", 1)[1], FAILOVER_RUNS)
+                self.run_rejoin(scenario.split("-", 1)[1], failover_runs)
             elif scenario == "kill-all-experts":
-                self.run_kill_all_experts(2)
+                self.run_kill_all_experts(failover_runs)
             else:
                 logger.warning("unknown scenario: %s", scenario)
 
@@ -528,6 +608,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the mixup benchmark suite.")
     parser.add_argument("config", help="path to a bench config (bench_config.json).")
     parser.add_argument("--scenario", action="append", help="run only this scenario (repeatable).")
+    parser.add_argument("--failover-only", action="store_true",
+                        help="skip generation scenarios; run only the fault-injection suite.")
+    parser.add_argument("--failover-runs", type=int, default=FAILOVER_RUNS,
+                        help="runs per fault-injection scenario (default %(default)s).")
     parser.add_argument("--no-start", action="store_true", help="assume the cluster is already up.")
     parser.add_argument("--no-stop", action="store_true", help="leave the cluster running after.")
     args = parser.parse_args(argv)
@@ -538,8 +622,9 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("starting cluster")
         start_cluster(lab)
         time.sleep(30)
+    scenarios = list(FAILOVER_SCENARIOS) if args.failover_only else args.scenario
     try:
-        runner.run_all(args.scenario)
+        runner.run_all(scenarios, failover_runs=args.failover_runs)
     finally:
         if not args.no_stop:
             logger.info("stopping cluster")

@@ -80,15 +80,28 @@ def summarize(results_dir: Path, model: str) -> str:
         if "solo_seconds" in r:
             fault[s].append(r["solo_seconds"])
     if fault:
-        w("| scenario | metric | n | mean | min | max | values |")
-        w("|---|---|---|---|---|---|---|")
+        w("| scenario | metric | n | mean | median | p95 | min | max |")
+        w("|---|---|---|---|---|---|---|---|")
         for s in sorted(fault):
-            vals = fault[s]
+            vals = sorted(fault[s])
+            n = len(vals)
+            p95 = vals[int(n * 0.95) - 1] if n else 0.0
             w(
-                f"| {s} | seconds | {len(vals)} | {statistics.mean(vals):.3f} | "
-                f"{min(vals):.3f} | {max(vals):.3f} | "
-                f"{[round(v, 3) for v in vals]} |"
+                f"| {s} | seconds | {n} | {statistics.mean(vals):.3f} | "
+                f"{statistics.median(vals):.3f} | {p95:.3f} | "
+                f"{min(vals):.3f} | {max(vals):.3f} |"
             )
+        w("")
+
+    # ---- 2b. In-flight request outcome during failover ----------------------
+    inflight = [r for r in runs if "in_flight_completed" in r]
+    if inflight:
+        w("## In-flight request during failover")
+        w("")
+        completed = sum(1 for r in inflight if r.get("in_flight_completed"))
+        errored = len(inflight) - completed
+        w(f"failover runs with in-flight request: {len(inflight)} | "
+          f"completed: {completed} | errored: {errored}")
         w("")
 
     # ---- 3. Expert + layer ledger ------------------------------------------
