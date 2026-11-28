@@ -5,11 +5,11 @@
     "initial_leader": "gpu-0",
     "nodes": ["gpu-0", "gpu-1", "cpu-0", "cpu-1", "cpu-2"],
     "experts": {
-      "gpu-0": [0, 1, 2, 3, 4, 5, 6],
-      "gpu-1": [7, 8, 9, 10, 11, 12, 13],
-      "cpu-0": [14, 15, 16, 17, 18, 19],
-      "cpu-1": [20, 21, 22, 23, 24, 25],
-      "cpu-2": [26, 27, 28, 29, 30, 31]
+      "gpu-0": [0, 1, 2, 3, 4, 5, 6, 7],
+      "gpu-1": [8, 9, 10, 11, 12, 13, 14, 15],
+      "cpu-0": [16, 17, 18, 19, 20, 21, 22, 23],
+      "cpu-1": [24, 25, 26, 27, 28, 29, 30, 31],
+      "cpu-2": [32, 33, 34, 35, 36, 37, 38, 39]
     },
     "kv_sync_every": 5,
     "predictor_kind": "mlp",
@@ -27,7 +27,7 @@
       "expert_per_ms": 0.038,
       "ram_bytes": 32740552704,
       "vram_bytes": 4041048064,
-      "expert_budget_bytes": 2000000000,
+      "expert_budget_bytes": 1000000000,
       "disk_read_mbps": 1057.0
     },
     "gpu-1": {
@@ -39,7 +39,7 @@
       "expert_per_ms": 0.038,
       "ram_bytes": 32740552704,
       "vram_bytes": 4041048064,
-      "expert_budget_bytes": 2000000000,
+      "expert_budget_bytes": 1000000000,
       "disk_read_mbps": 1057.0
     },
     "cpu-0": {
@@ -51,7 +51,7 @@
       "expert_per_ms": 1.2,
       "ram_bytes": 5368709120,
       "vram_bytes": null,
-      "expert_budget_bytes": 2000000000,
+      "expert_budget_bytes": 1000000000,
       "disk_read_mbps": 90.0
     },
     "cpu-1": {
@@ -63,7 +63,7 @@
       "expert_per_ms": 1.2,
       "ram_bytes": 5368709120,
       "vram_bytes": null,
-      "expert_budget_bytes": 2000000000,
+      "expert_budget_bytes": 1000000000,
       "disk_read_mbps": 90.0
     },
     "cpu-2": {
@@ -75,7 +75,7 @@
       "expert_per_ms": 1.2,
       "ram_bytes": 5368709120,
       "vram_bytes": null,
-      "expert_budget_bytes": 2000000000,
+      "expert_budget_bytes": 1000000000,
       "disk_read_mbps": 90.0
     }
   },

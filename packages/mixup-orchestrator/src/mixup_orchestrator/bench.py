@@ -49,6 +49,11 @@ class BenchRunner:
         self.initial_leader = lab.startup.initial_leader
         self.urls = self._node_urls()
         self.docker = docker.from_env()
+        # Total experts = highest expert id in the startup partition + 1 (ids are 0-based
+        # and contiguous), so fault scenarios can wait for routing to cover all of them.
+        self.num_experts = (
+            max(e for ids in lab.startup.experts.values() for e in ids) + 1
+        )
 
         for sub in ("logs", "metrics", "ledger"):
             (self.results_dir / sub).mkdir(parents=True, exist_ok=True)
@@ -156,6 +161,35 @@ class BenchRunner:
         while time.monotonic() < deadline:
             try:
                 if self._get(f"{url}/health", timeout=2).get("ready"):
+                    return True
+            except (requests.RequestException, ValueError):
+                pass
+            time.sleep(1)
+        return False
+
+    def _wait_converged(self, timeout: float = 180.0) -> bool:
+        """Wait until every node is ready and the routing covers every expert.
+
+        Fault-injection runs must start from a clean state, otherwise a previous run's
+        rebalance/leadership change makes the measured death/failover time meaningless.
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                leader = self._discover_leader()
+                if leader is None:
+                    time.sleep(1)
+                    continue
+                routing = self._get(f"{self.urls[leader]}/routing", timeout=3)
+                if len(routing.get("assignment", {})) != self.num_experts:
+                    time.sleep(1)
+                    continue
+                all_ready = True
+                for url in self.urls.values():
+                    if not self._get(f"{url}/health", timeout=2).get("ready"):
+                        all_ready = False
+                        break
+                if all_ready:
                     return True
             except (requests.RequestException, ValueError):
                 pass
@@ -306,10 +340,9 @@ class BenchRunner:
                 "generation_error": result.get("error"),
             }
             self._finish_run(record, scenario, run)
-            # restore the killed leader so the next run has a full cluster
+            # restore the killed leader and wait for routing to reconverge
             self._start(leader)
-            self._wait_ready(leader)
-            time.sleep(10)
+            self._wait_converged()
 
     def run_expert_failover(self, expert: str, runs: int) -> None:
         scenario = f"expert-failover-{expert}"
@@ -343,7 +376,7 @@ class BenchRunner:
             rejoin_time = self._poll_expert_experts(expert, want="some")
             self._state["scenarios"][scenario][f"rejoin_seconds_run_{run}"] = round(rejoin_time, 3)
             self.state_path.write_text(json.dumps(self._state, indent=2))
-            time.sleep(10)
+            self._wait_converged()
 
     def run_rejoin(self, expert: str, runs: int) -> None:
         scenario = f"rejoin-{expert}"
@@ -361,7 +394,7 @@ class BenchRunner:
                 "rejoin_seconds": round(rejoin_time, 3),
             }
             self._finish_run(record, scenario, run)
-            time.sleep(10)
+            self._wait_converged()
 
     def run_kill_all_experts(self, runs: int) -> None:
         scenario = "kill-all-experts"
@@ -398,9 +431,7 @@ class BenchRunner:
             self._finish_run(record, scenario, run)
             for expert in experts:
                 self._start(expert)
-            for expert in experts:
-                self._wait_ready(expert)
-            time.sleep(15)
+            self._wait_converged()
 
     # -- orchestration -------------------------------------------------------
 

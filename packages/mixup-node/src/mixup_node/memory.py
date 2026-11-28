@@ -15,7 +15,6 @@ import threading
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
 from torch import Tensor
 from torch.nn import functional as F
 from transformers import GraniteMoeConfig
@@ -24,7 +23,7 @@ from mixup_core.devices import DeviceProfile
 from mixup_core.residency import Residency, prefetch_threshold
 from mixup_core.tiers import Tier
 
-from .model import _device, _expert_dtype
+from .model import ShardedReader, _device, _expert_dtype
 
 
 class TieredExpertStore:
@@ -99,16 +98,16 @@ class TieredExpertStore:
             return
         self.set_ownership(owned)
 
-    def _open(self) -> safe_open:
+    def _open(self) -> ShardedReader:
         if self._file is None:
-            self._file = safe_open(self.model_file, framework="pt")
+            self._file = ShardedReader(self.model_file)
         return self._file
 
     def _load_from_disk(self, layer: int, expert: int) -> dict[str, Tensor]:
         prefix = f"model.layers.{layer}.block_sparse_moe"
-        f = self._open()
-        gate_up = f.get_slice(f"{prefix}.input_linear.weight")[expert : expert + 1]
-        down = f.get_slice(f"{prefix}.output_linear.weight")[expert : expert + 1]
+        reader = self._open()
+        gate_up = reader.get_slice(f"{prefix}.input_linear.weight")[expert : expert + 1]
+        down = reader.get_slice(f"{prefix}.output_linear.weight")[expert : expert + 1]
         gate_up = gate_up.reshape(gate_up.shape[-2], gate_up.shape[-1]).to(self.device, self.dtype)
         down = down.reshape(down.shape[-2], down.shape[-1]).to(self.device, self.dtype)
         return {"gate_up": gate_up, "down": down}

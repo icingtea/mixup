@@ -21,8 +21,8 @@ from .types import ExpertId, NodeId
 MEMORY_PENALTY_MS_PER_BYTE = 1e-5
 """Penalty rate for exceeding a node's expert budget: 75 MB over → 750 ms."""
 
-DEFAULT_EXPERT_BYTES = 75_500_000
-"""Bytes of one expert across all layers for Granite 1B-A400M (~3.15 MB/layer x 24)."""
+DEFAULT_EXPERT_BYTES = 150_994_944
+"""Bytes of one expert across all layers for Granite 3B-A800M (~4.7 MB/layer x 32)."""
 
 
 def _percentile(values: list[float], q: float) -> float:

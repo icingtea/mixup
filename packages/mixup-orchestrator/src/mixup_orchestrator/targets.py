@@ -19,6 +19,7 @@ from .deploy import CONTAINER_LEDGER_DIR, CONTAINER_MODELS_DIR, RunSpec
 logger = logging.getLogger(__name__)
 
 _CONTAINER_MODEL_FILE = f"{CONTAINER_MODELS_DIR}/{MODEL_NAME}/model.safetensors"
+_CONTAINER_MODEL_INDEX = f"{CONTAINER_MODELS_DIR}/{MODEL_NAME}/model.safetensors.index.json"
 
 
 def get_client(docker_host: str) -> docker.DockerClient:
@@ -86,7 +87,11 @@ def ensure_model(client: docker.DockerClient, spec: RunSpec) -> None:
     volume = _named_volume(spec, CONTAINER_MODELS_DIR)
     if volume is None:
         return
-    if _file_exists(client, spec, volume, _CONTAINER_MODEL_FILE):
+    # Single-file (1B) checkpoints ship ``model.safetensors``; larger (3B) ones are sharded
+    # and ship ``model.safetensors.index.json`` + ``model-XXXXX-of-YYYYY.safetensors``.
+    if _file_exists(client, spec, volume, _CONTAINER_MODEL_FILE) or _file_exists(
+        client, spec, volume, _CONTAINER_MODEL_INDEX
+    ):
         logger.info("model present in volume %s", volume)
         return
     logger.info("downloading model into volume %s (this can take a while)", volume)

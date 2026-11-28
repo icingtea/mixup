@@ -13,6 +13,7 @@ wheels/
 models/
 model_chunks/
 var/
+bench/results/
 
 # Tool generated files
 .pytest_cache/

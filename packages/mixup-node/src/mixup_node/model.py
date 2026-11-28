@@ -6,10 +6,12 @@ routers, final norm); each expert container holds a few experts for every layer.
 
 import copy
 import gc
+import json
 import logging
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import torch
 from safetensors import safe_open
@@ -48,6 +50,56 @@ def _expert_dtype(device: torch.device) -> torch.dtype:
     return torch.bfloat16 if device.type == "cuda" else torch.float32
 
 
+class ShardedReader:
+    """Random-access reader over the model weights, sharded or single-file.
+
+    Replaces ``safe_open(model_file)`` so the same code works whether the checkpoint is a
+    single ``model.safetensors`` (the 1B model) or split across ``model-XXXXX-of-YYYYY``
+    shards (the 3B model). Each tensor is resolved to its shard via
+    ``model.safetensors.index.json`` and the shard's ``safe_open`` handle is cached, since
+    the expert store reads slices repeatedly across a generation.
+    """
+
+    def __init__(self, model_file: Path) -> None:
+        self.model_file = model_file
+        index_file = model_file.with_name("model.safetensors.index.json")
+        if index_file.exists():
+            self._weight_map: dict[str, str] | None = json.loads(index_file.read_text())[
+                "weight_map"
+            ]
+        else:
+            self._weight_map = None
+        self._handles: dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    def _path_for(self, key: str) -> Path:
+        if self._weight_map is None:
+            return self.model_file
+        return self.model_file.parent / self._weight_map[key]
+
+    def _handle(self, key: str) -> Any:
+        path = self._path_for(key)
+        with self._lock:
+            handle = self._handles.get(str(path))
+            if handle is None:
+                handle = safe_open(path, framework="pt")
+                self._handles[str(path)] = handle
+            return handle
+
+    def get_slice(self, key: str):
+        return self._handle(key).get_slice(key)
+
+    def get_tensor(self, key: str) -> Tensor:
+        return self._handle(key).get_tensor(key)
+
+    def keys(self) -> Iterator[str]:
+        if self._weight_map is not None:
+            yield from self._weight_map
+        else:
+            with safe_open(self.model_file, framework="pt") as f:
+                yield from f.keys()
+
+
 def empty_model(model_config: GraniteMoeConfig) -> GraniteMoeForCausalLM:
     """Build the whole model with no weights yet (meta device: shapes but no data)."""
     with torch.device("meta"):
@@ -82,12 +134,12 @@ def load_central(
     for index, layer in enumerate(layers):
         layer.block_sparse_moe.experts = ExpertSlot(index, dispatch)
 
-    with safe_open(model_file, framework="pt") as f:
-        state: dict[str, Tensor] = {
-            key.replace("router.layer.weight", "router.weight"): f.get_tensor(key)
-            for key in f.keys()  # noqa: SIM118 - safe_open is not a mapping
-            if "input_linear" not in key and "output_linear" not in key
-        }
+    reader = ShardedReader(model_file)
+    state: dict[str, Tensor] = {
+        key.replace("router.layer.weight", "router.weight"): reader.get_tensor(key)
+        for key in reader.keys()  # noqa: SIM118 - ShardedReader is an iterator, not a mapping
+        if "input_linear" not in key and "output_linear" not in key
+    }
     model.load_state_dict(state, strict=False, assign=True)
     model.tie_weights()
     model.model.rotary_emb = type(model.model.rotary_emb)(model_config)
@@ -189,14 +241,14 @@ class ExpertGroup:
         return slot_or_skip, owned
 
     def _load_all(self) -> list[GraniteMoeExperts]:
-        with safe_open(self.model_file, framework="pt") as f:
-            return [self._load_layer(f, layer) for layer in range(self.num_layers)]
+        reader = ShardedReader(self.model_file)
+        return [self._load_layer(reader, layer) for layer in range(self.num_layers)]
 
-    def _load_layer(self, file: safe_open, layer: int) -> GraniteMoeExperts:
+    def _load_layer(self, reader: ShardedReader, layer: int) -> GraniteMoeExperts:
         """Read this node's experts for one layer out of the big file (any set, sorted)."""
         prefix = f"model.layers.{layer}.block_sparse_moe"
-        all_gate_up = file.get_slice(f"{prefix}.input_linear.weight")
-        all_down = file.get_slice(f"{prefix}.output_linear.weight")
+        all_gate_up = reader.get_slice(f"{prefix}.input_linear.weight")
+        all_down = reader.get_slice(f"{prefix}.output_linear.weight")
 
         gate_up = torch.cat([all_gate_up[e : e + 1] for e in self.experts], dim=0)
         down = torch.cat([all_down[e : e + 1] for e in self.experts], dim=0)

@@ -40,7 +40,7 @@ def plan_routing(
     *,
     prev_table: RoutingTable | None = None,
     budget_bytes: dict[NodeId, int] | None = None,
-    expert_bytes: int = 75_500_000,
+    expert_bytes: int = 150_994_944,
     dense_ms: float = 0.0,
     policy: str = DEFAULT_POLICY,
     num_samples: int = 32,
