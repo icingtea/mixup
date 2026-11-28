@@ -531,6 +531,13 @@ class Node:
         me = new_view.members.get(self.name)
         if me is not None:
             self.role = me.role
+        logger.info(
+            "accept_leader: announced=%s epoch=%d my_role=%s model_is_none=%s",
+            node_id,
+            epoch,
+            self.role.value,
+            self.model is None,
+        )
         if self.role == NodeRole.LEADER and self.model is None:
             self._become_leader()
 
@@ -624,11 +631,19 @@ class Node:
         for name in view.members:
             if name == self.name:
                 continue
-            with contextlib.suppress(RequestException):
+            try:
                 requests.post(
                     f"{self.resolver.http(name)}/leader",
                     json={"node_id": new_leader, "epoch": epoch},
                     timeout=5,
+                )
+                logger.info("%s: announced leader %s to %s", self.name, new_leader, name)
+            except RequestException:
+                logger.warning(
+                    "%s: could not announce leader %s to %s",
+                    self.name,
+                    new_leader,
+                    name,
                 )
 
     def _announce_leader(self) -> None:
