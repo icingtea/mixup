@@ -122,13 +122,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-new-tokens", type=int, default=50)
     args = parser.parse_args(argv)
 
-    commands = {"up", "down", "status", "render", "doctor"}
+    commands = {"up", "down", "status", "render", "doctor", "bench", "bench-status"}
     if args.command_or_config in commands:
         command = args.command_or_config
         config_path = args.config or "lab_config.json"
     else:
         command = "up"
         config_path = args.command_or_config or "lab_config.json"
+
+    if command == "bench":
+        from .bench import main as bench_main
+
+        return bench_main([config_path])
+    if command == "bench-status":
+        from .bench import status as bench_status
+
+        return bench_status()
 
     lab = _load_lab_config(config_path)
 
