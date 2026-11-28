@@ -94,6 +94,27 @@ def test_dead_message_updates_view() -> None:
     assert engine.view.members["b"].status is MemberStatus.DEAD
 
 
+def test_node_does_not_adopt_its_own_dead() -> None:
+    """A peer's Dead/Suspect about *us* must not mark us dead (split-brain guard)."""
+    engine = _engine()  # node_id = "a"
+    out = engine.handle(Dead(node_id="a", incarnation=1, by_node="c"), now=0.0)
+    assert engine.view.members["a"].status is MemberStatus.ALIVE
+    assert engine.view.members["a"].incarnation == 2  # bumped
+    assert len(out) == 1
+    dest, msg = out[0]
+    assert dest is None  # broadcast
+    assert isinstance(msg, Alive)
+    assert msg.node_id == "a"
+    assert msg.incarnation == 2
+
+
+def test_node_does_not_adopt_its_own_suspect() -> None:
+    engine = _engine()
+    engine.handle(Suspect(node_id="a", incarnation=1, by_node="c"), now=0.0)
+    assert engine.view.members["a"].status is MemberStatus.ALIVE
+    assert engine.view.members["a"].incarnation == 2  # bumped
+
+
 def test_on_timeout_suspect_returns_message() -> None:
     engine = _engine()
     engine.probe("b", now=0.0)

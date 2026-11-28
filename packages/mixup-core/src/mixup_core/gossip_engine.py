@@ -206,6 +206,30 @@ class GossipEngine:
                 return []
 
             if isinstance(msg, (Suspect, Dead)):
+                if msg.node_id == self.node_id:
+                    # A peer falsely declared *us* suspect/dead. We are obviously alive, so
+                    # never adopt our own DEAD (that would leave a permanent split-brain).
+                    # Bump our incarnation and broadcast an Alive so peers revive us.
+                    me = self._self()
+                    inc = max(me.incarnation, msg.incarnation) + 1
+                    self.view = ClusterView(
+                        members={
+                            **self.view.members,
+                            self.node_id: me.model_copy(
+                                update={
+                                    "incarnation": inc,
+                                    "status": MemberStatus.ALIVE,
+                                }
+                            ),
+                        },
+                        routing=self.view.routing,
+                    )
+                    return [
+                        (
+                            None,
+                            Alive(node_id=self.node_id, incarnation=inc, epoch=me.epoch),
+                        )
+                    ]
                 self.view = apply_gossip(self.view, msg)
                 return []
 
