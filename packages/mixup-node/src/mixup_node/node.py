@@ -948,6 +948,13 @@ class Node:
             self.loop.on_ack(decoded.node_id)
         for dest, reply in replies:
             self._send_gossip(dest, encode_gossip(reply))
+        # A peer revived (Alive, e.g. it recovered from a false DEAD): hand it leadership
+        # if it outranks us, so a returning GPU node re-takes over from a CPU caretaker.
+        # Offloaded — the yield posts /leader and reloads the dense model (GIL-heavy).
+        if isinstance(decoded, Alive) and decoded.node_id != self.name:
+            threading.Thread(
+                target=self._maybe_yield_leadership, args=(decoded.node_id,), daemon=True
+            ).start()
 
     def _choose_peer(self, exclude: frozenset[str]) -> str | None:
         """Round-robin over the alive peers so every node gets probed (not just the first).
