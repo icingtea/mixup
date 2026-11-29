@@ -19,8 +19,9 @@ live, so nothing is lost or misattributed.
 |---|---|---|---|---|---|---|---|---|
 | `granite-3.1-1b-a400m-instruct` | 1.3B | 400M | 32 | 8 | 24 | 1024 | 2.6 GB | single `model.safetensors` |
 | `granite-3.1-3b-a800m-instruct` | 3.3B | 800M | 40 | 8 | 32 | 1536 | 6.6 GB | sharded (2 files + index) |
+| `Qwen1.5-MoE-A2.7B-Chat` | 14.3B | 2.7B | 60 | 4 | 24 | 2048 | ~27 GB | sharded (8 files + index) |
 
-Expert bytes (placement constant): **75.5 MB** (1B) / **151.0 MB** (3B) — one expert
+Expert bytes (placement constant): **75.5 MB** (1B) / **151.0 MB** (3B) / **396 MB** (Qwen) — one expert
 across all layers. `ShardedReader` in `model.py` transparently handles both single-file
 and sharded checkpoints.
 
@@ -153,6 +154,33 @@ needs a few experts loaded before the routing re-admits it — the rest load laz
 - Model: 3B · Config: GPU budget swept {600 MB, 900 MB, 1500 MB} (CPU 3 GB fixed).
 - `generation-medium` at each budget to measure residency % + throughput + expert latency
   vs budget (the offloading cost curve).
+
+### Run 6 — Qwen1.5-MoE-A2.7B failover-focused — ✅ DONE (75 runs)
+- Model: Qwen1.5-MoE-A2.7B-Chat (14.3B / 60 experts) · Config: `bench_config_qwen.json`
+  (2 GPU + 3 CPU, CPU 8 GB RAM, expert budgets gpu-0 0.5 GB / gpu-1 1.5 GB / cpu 4 GB).
+- Results: `bench/results_qwen_failover/` + `SUMMARY.md`.
+- **Fault timings (median, n=15 each):** leader-failover **10.72 s**; expert death gpu-1
+  **4.18 s**; expert death cpu-0 **3.89 s**; rejoin cpu-1 **24.29 s** (bimodal, 6/15
+  >120 s timeout); kill-all solo **13.76 s**.
+- **Failover is now partly model-size-dependent:**
+  - leader-failover stays ~11 s (dense reload + gossip bound) — same as 1B/3B.
+  - expert death ≈4 s vs ~1.9 s at 1B/3B (~2×) — reassigning 396 MB experts is slower.
+  - rejoin ≈24 s vs ~15.5 s at 1B/3B, *and* ~40% of runs exceed the 120 s poll timeout
+    (bimodal) — the large-expert reload on restart is slow/unstable.
+  - kill-all solo ≈13.8 s, between 1B (7.5 s) and 3B (16.2 s).
+- **Expert compute:** GPU ~18–40 ms, CPU ~53–77 ms per expert (fp32 CPU is ~3× slower).
+- **Residency:** 4–21% (the 27 GB model exceeds the cluster's fast memory, so most
+  experts live on disk — heavy offloading).
+
+## 1B vs 3B vs Qwen failover (median, n=15 each)
+
+| metric | 1B (32 exp) | 3B (40 exp) | Qwen (60 exp) |
+|---|---|---|---|
+| leader-failover | 11.17 s | 11.19 s | 10.72 s |
+| expert death gpu | 1.88 s | 1.90 s | 4.18 s |
+| expert death cpu-0 | 1.80 s | 7.29 s | 3.89 s |
+| rejoin | 15.48 s | 16.11 s | 24.29 s (6/15 >120 s) |
+| kill-all solo | 7.53 s | 16.20 s | 13.76 s |
 
 ---
 
