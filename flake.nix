@@ -122,11 +122,18 @@
               pkgs.uv
               pkgs.typst
               pkgs.poppler-utils
+              pkgs.mermaid-cli
+              pkgs.graphviz
+              pkgs.chromium
+              pkgs.imagemagick
             ];
             env = {
               UV_NO_SYNC = "1";
               UV_PYTHON = pythonSet.python.interpreter;
               UV_PYTHON_DOWNLOADS = "never";
+              # mmdc (mermaid-cli) renders via puppeteer; point it at the nix chromium.
+              PUPPETEER_EXECUTABLE_PATH = "${pkgs.chromium}/bin/chromium";
+              PUPPETEER_SKIP_DOWNLOAD = "1";
             };
             shellHook = ''
               unset PYTHONPATH
