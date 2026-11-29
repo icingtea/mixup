@@ -144,12 +144,12 @@ reload (all model-size-independent). The only model-dependent parts are expert *
 (scales with total experts). Rejoin does **not** scale with model size because a node only
 needs a few experts loaded before the routing re-admits it — the rest load lazily.
 
-### Run 5 — offloading budget sweep — ✅ DONE
-- Model: 3B · `generation-medium` (128 tok) × 10 at GPU budgets {600 MB, 900 MB, 1500 MB}
+### Run 5 — offloading budget sweep — ✅ DONE (5 points)
+- Model: 3B · `generation-medium` (128 tok) × 10 at GPU budgets {0.3, 0.6, 0.9, 1.2, 1.5 GB}
   (CPU budget 3 GB fixed). Results: `bench/results_budget_*/` + `bench/BUDGET_SWEEP.md`.
-- **Offloading cost curve:** GPU residency 44%→54%→96%; GPU expert p95 **23.3 ms → 6.6 ms**
-  (~3.5×); throughput **1.0 → 1.71 tok/s**. Tight budget forces eviction/reload (20+ ms
-  p95) and pushes experts onto slow CPUs — concrete offloading tax.
+- **Offloading cliff at ~1.2 GB/GPU:** GPU residency 42%→54%→**91%**→96%; GPU expert p95
+  **~20 ms → ~7 ms** (~3×); throughput **~1.0 → ~1.7 tok/s**. Below ~1.2 GB the GPU pages
+  its experts (eviction/reload); above it there's no offloading.
 - Model: 3B · Config: GPU budget swept {600 MB, 900 MB, 1500 MB} (CPU 3 GB fixed).
 - `generation-medium` at each budget to measure residency % + throughput + expert latency
   vs budget (the offloading cost curve).
