@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Watchdog for the Qwen failover benchmark: log progress, and restart the benchmark
 # if it dies before completing all 75 runs. Fully detached, survives session end.
+#
+# The restart trigger is the *run script* (run_qwen_bench.sh), not the bare bench
+# process: the run script always runs to completion (it moves results + summarizes even
+# on a non-zero bench exit), so its exit is the authoritative "done" signal. (A previous
+# version watched the bench process and restarted after a completed run had already
+# moved bench/results/, clobbering the finished results.)
 set -u
 
 cd /home/lait/devenv/projects/mixup
@@ -11,39 +17,37 @@ TOTAL_RUNS=75
 MAX_RESTARTS=3
 restarts=0
 
-log "=== watchdog started (expecting $TOTAL_RUNS runs, max $MAX_RESTARTS restarts) ==="
+log "=== watchdog started (expecting $TOTAL_RUNS runs) ==="
 
 while true; do
-    alive=no
-    pgrep -f "mixup-lab bench.*failover-only" >/dev/null 2>&1 && alive=yes
-
+    # Progress from the *live* bench/results state (may be absent between runs).
     completed=0
     if [ -f bench/results/state.json ]; then
         completed=$(nix develop --command python3 -c \
             "import json,sys; print(json.load(open('bench/results/state.json')).get('completed_runs',0))" 2>/dev/null || echo 0)
     fi
 
-    if [ "$alive" = "no" ]; then
-        if [ "$completed" -ge "$TOTAL_RUNS" ]; then
-            log "benchmark finished ($completed/$TOTAL_RUNS). run script will move results. watchdog done."
+    if pgrep -f "run_qwen_bench.sh" >/dev/null 2>&1; then
+        log "run-script alive completed=$completed restarts=$restarts"
+    else
+        # Run script finished (success or failure); results, if any, were moved to
+        # bench/results_qwen_failover/ by the script itself. Verify before exiting.
+        final=0
+        [ -f bench/results_qwen_failover/state.json ] && final=$(nix develop --command python3 -c \
+            "import json,sys; print(json.load(open('bench/results_qwen_failover/state.json')).get('completed_runs',0))" 2>/dev/null || echo 0)
+        if [ "$final" -ge "$TOTAL_RUNS" ]; then
+            log "run-script finished: $final/$TOTAL_RUNS complete. watchdog done."
             exit 0
         fi
         if [ "$restarts" -ge "$MAX_RESTARTS" ]; then
-            log "!!! BENCH DIED ($completed/$TOTAL_RUNS) and restarts exhausted ($restarts). MANUAL INTERVENTION NEEDED."
+            log "!!! run-script ended with only $final/$TOTAL_RUNS and restarts exhausted. MANUAL."
             exit 1
         fi
         restarts=$((restarts + 1))
-        ts=$(date '+%Y%m%d_%H%M%S')
-        if [ -d bench/results ]; then
-            mv bench/results "bench/results_qwen_failover_crash_${ts}"
-            log "!!! BENCH DIED PARTWAY ($completed/$TOTAL_RUNS). partial results -> bench/results_qwen_failover_crash_${ts}"
-        fi
-        mkdir -p bench/results
+        log "!!! run-script ended early ($final/$TOTAL_RUNS); restarting (#$restarts)"
         setsid nohup bash scripts/run_qwen_bench.sh \
             > "/tmp/opencode/qwen_failover_pipeline_restart_${restarts}.log" 2>&1 < /dev/null &
-        log "restarted benchmark (restart #$restarts, pid $!)"
     fi
 
-    log "alive=$alive completed=$completed restarts=$restarts"
     sleep 180
 done
