@@ -50,6 +50,21 @@ def build_app(node: Node) -> FastAPI:
     async def leader() -> dict:
         return leader_projection(node.engine.view).model_dump()
 
+    @app.get("/view")
+    async def view_debug() -> dict:
+        members = {
+            name: {
+                "role": m.role.value,
+                "status": m.status.value,
+                "epoch": m.epoch,
+                "incarnation": m.incarnation,
+                "priority": m.priority,
+                "kv_seq": m.kv_seq,
+            }
+            for name, m in node.engine.view.members.items()
+        }
+        return {"node": node.name, "self_role": node.role.value, "members": members}
+
     @app.post("/gossip")
     async def gossip(request: Request) -> dict:
         node.handle_gossip(await request.json())

@@ -62,6 +62,13 @@ class TieredExpertStore:
             budget_bytes=budget,
         )
         self._file = None  # opened lazily for disk loads
+        self._trim_counter = 0  # throttle malloc_trim (see _drop)
+        # Serialize disk loads + eviction. The prefill spawns one prefetch thread per
+        # layer, and each calls ``ensure`` concurrently; without a lock those concurrent
+        # loads each materialize an expert *before* evicting, so a large model's prefill
+        # spikes past the container's memory limit (OOM kill). Holding the lock across the
+        # load->place->evict cycle keeps peak memory at the budget, not budget × threads.
+        self._lock = threading.Lock()
 
     @property
     def experts(self) -> list[int]:
@@ -114,6 +121,22 @@ class TieredExpertStore:
         self.residency.place(key[0], key[1], Tier.DISK, 0)
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
+        else:
+            # CPU experts are large (fp32); glibc's malloc arena holds freed memory
+            # instead of returning it to the OS, so the container's RSS stays at the
+            # *peak* rather than the budget and can OOM. Trim the arena to release it.
+            self._trim_counter += 1
+            if self._trim_counter % 4 == 0:
+                self._trim_memory()
+
+    def _trim_memory(self) -> None:
+        """Best-effort release of freed heap back to the OS (glibc ``malloc_trim``)."""
+        try:
+            import ctypes
+
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:  # noqa: BLE001 - non-glibc / missing symbol: ignore
+            pass
 
     def _evict_one(self) -> None:
         """Evict the lowest-retention resident expert (moving it to disk).
@@ -133,16 +156,20 @@ class TieredExpertStore:
         key = (layer, expert)
         if key in self._weights:
             return self._weights[key]
-        weights = self._load_from_disk(layer, expert)
-        self._weights[key] = weights
-        self.residency.place(layer, expert, self.execution_tier, self._expert_bytes())
-        self.residency.touch(layer, expert)
-        # Enforce the execution-tier budget: evict until the new expert fits.
-        budget = self.residency.budget_bytes.get(self.execution_tier)
-        if budget is not None:
-            while self.residency.used_bytes(self.execution_tier) > budget:
-                self._evict_one()
-        return weights
+        with self._lock:
+            # Re-check under the lock: another thread may have loaded it while we waited.
+            if key in self._weights:
+                return self._weights[key]
+            weights = self._load_from_disk(layer, expert)
+            self._weights[key] = weights
+            self.residency.place(layer, expert, self.execution_tier, self._expert_bytes())
+            self.residency.touch(layer, expert)
+            # Enforce the execution-tier budget: evict until the new expert fits.
+            budget = self.residency.budget_bytes.get(self.execution_tier)
+            if budget is not None:
+                while self.residency.used_bytes(self.execution_tier) > budget:
+                    self._evict_one()
+            return weights
 
     @torch.no_grad()
     def forward(
