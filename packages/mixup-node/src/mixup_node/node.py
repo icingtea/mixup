@@ -10,11 +10,12 @@ import contextlib
 import logging
 import threading
 import time
+from typing import Any
 
 import requests
 import torch
 from requests.exceptions import RequestException
-from transformers import AutoTokenizer, GraniteMoeConfig, GraniteMoeForCausalLM
+from transformers import AutoTokenizer
 
 from mixup_core.constants import MODEL_DIR, MODEL_FILE
 from mixup_core.devices import DeviceProfile, ProfileMode
@@ -50,6 +51,7 @@ from .metrics import MetricsCollector
 from .model import ExpertGroup, load_central
 from .monitor import ResourceMonitor
 from .predictor import LRPredictor, MLPPredictor
+from . import arch
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +140,7 @@ def _broadcast_routing(
 class Node:
     """A node's runtime state and control loop."""
 
-    def __init__(self, env: NodeEnv, model_config: GraniteMoeConfig, view: ClusterView) -> None:
+    def __init__(self, env: NodeEnv, model_config: Any, view: ClusterView) -> None:
         self.env = env
         self.name = env.container_name
         self.model_config = model_config
@@ -146,7 +148,7 @@ class Node:
         self.role: NodeRole = env.config.initial_role(self.name)
         self.ready = False
         self.expert_group: ExpertGroup | None = None
-        self.model: GraniteMoeForCausalLM | None = None
+        self.model: Any | None = None
         self.dispatcher: Dispatcher | None = None
         self.tokenizer = None
         # The gossip engine owns the live view (single source of truth, thread-safe) and
@@ -264,10 +266,10 @@ class Node:
         if self.expert_group is None:
             self.expert_group = self._make_expert_group(view.routing)
         self._trace = TraceBuffer(
-            self.model_config.num_hidden_layers, self.model_config.num_local_experts or 0
+            self.model_config.num_hidden_layers, arch.num_experts(self.model_config)
         )
         # Phase 6: the leader trains a next-layer predictor online and syncs its weights.
-        num_experts = self.model_config.num_local_experts or 0
+        num_experts = arch.num_experts(self.model_config)
         feature_dim = self.model_config.hidden_size + num_experts + 1
         self.predictor = self._make_predictor(feature_dim, num_experts)
         self._predictor_version = 0
@@ -491,6 +493,7 @@ class Node:
                 prev_table=view.routing,
                 budget_bytes=budgets,
                 heterogeneity=self._heterogeneity(profiles),
+                expert_bytes=arch.expert_bytes(self.model_config),
             )
         except ValueError as exc:
             logger.warning("%s: replan skipped: %s", self.name, exc)

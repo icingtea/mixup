@@ -1,27 +1,23 @@
-"""GraniteMoE model construction: the central model and per-container expert groups.
+"""MoE model construction: the central model and per-container expert groups.
 
 The central container holds everything except the experts (embeddings, attention,
 routers, final norm); each expert container holds a few experts for every layer.
 """
 
-import copy
 import gc
 import json
 import logging
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import torch
 from safetensors import safe_open
 from torch import Tensor
-from transformers import AutoModelForCausalLM, GraniteMoeConfig, GraniteMoeForCausalLM
-from transformers.models.granitemoe.modeling_granitemoe import (
-    GraniteMoeDecoderLayer,
-    GraniteMoeExperts,
-)
+from transformers import AutoModelForCausalLM
 
+from . import arch
 from mixup_core.runtime import RoutingTable
 from mixup_core.topology import experts_for
 from mixup_core.types import ExpertRoute
@@ -100,11 +96,11 @@ class ShardedReader:
                 yield from f.keys()
 
 
-def empty_model(model_config: GraniteMoeConfig) -> GraniteMoeForCausalLM:
+def empty_model(model_config: Any) -> Any:
     """Build the whole model with no weights yet (meta device: shapes but no data)."""
     with torch.device("meta"):
         model = AutoModelForCausalLM.from_config(model_config, dtype=torch.bfloat16)
-    return cast(GraniteMoeForCausalLM, model)
+    return model
 
 
 class ExpertSlot(torch.nn.Module):
@@ -124,37 +120,29 @@ class ExpertSlot(torch.nn.Module):
 
 
 def load_central(
-    model_config: GraniteMoeConfig,
+    model_config: Any,
     model_file: Path,
     dispatch: Dispatch,
-) -> GraniteMoeForCausalLM:
+) -> Any:
     """The central container's model: everything except the experts, ready to generate."""
     model = empty_model(model_config)
-    layers = cast(list[GraniteMoeDecoderLayer], model.model.layers)
-    for index, layer in enumerate(layers):
-        layer.block_sparse_moe.experts = ExpertSlot(index, dispatch)
+    moe = arch.moe_attr(model_config)
+    for index, layer in enumerate(model.model.layers):
+        block = getattr(layer, moe)
+        if hasattr(block, "experts"):
+            block.experts = ExpertSlot(index, dispatch)
 
     reader = ShardedReader(model_file)
-    state: dict[str, Tensor] = {
-        key.replace("router.layer.weight", "router.weight"): reader.get_tensor(key)
-        for key in reader.keys()  # noqa: SIM118 - ShardedReader is an iterator, not a mapping
-        if "input_linear" not in key and "output_linear" not in key
-    }
+    state = arch.central_state(reader, model_config)
     model.load_state_dict(state, strict=False, assign=True)
     model.tie_weights()
     model.model.rotary_emb = type(model.model.rotary_emb)(model_config)
     return model.to(_device()).eval()
 
 
-def empty_experts(model_config: GraniteMoeConfig, num_experts: int) -> GraniteMoeExperts:
-    """transformers' experts module sized for ``num_experts`` instead of all of them."""
-    small_config = copy.deepcopy(model_config)
-    small_config.num_local_experts = num_experts
-    small_config._experts_implementation = "grouped_mm"
-    with torch.device("meta"):
-        experts = GraniteMoeExperts(small_config)
-    experts._is_expert_parallel = True
-    return experts
+def empty_experts(model_config: Any, num_experts: int) -> torch.nn.Module:
+    """The model's experts module sized for ``num_experts`` instead of all of them."""
+    return arch.build_experts(model_config, num_experts)
 
 
 class ExpertGroup:
@@ -169,7 +157,7 @@ class ExpertGroup:
     def __init__(
         self,
         name: str,
-        model_config: GraniteMoeConfig,
+        model_config: Any,
         model_file: Path,
         table: RoutingTable,
     ) -> None:
@@ -177,10 +165,10 @@ class ExpertGroup:
         self.model_config = model_config
         self.model_file = model_file
         self.num_layers = model_config.num_hidden_layers
-        self.num_experts = model_config.num_local_experts or 0
+        self.num_experts = arch.num_experts(model_config)
         self._lut: dict[int, ExpertRoute] = {}
         self.experts: list[int] = []
-        self.layers: list[GraniteMoeExperts] = []
+        self.layers: list[torch.nn.Module] = []
         self._slot_or_skip: Tensor | None = None
         self._owned: Tensor | None = None
         self.set_routing(table)
@@ -240,18 +228,13 @@ class ExpertGroup:
         )
         return slot_or_skip, owned
 
-    def _load_all(self) -> list[GraniteMoeExperts]:
+    def _load_all(self) -> list[torch.nn.Module]:
         reader = ShardedReader(self.model_file)
         return [self._load_layer(reader, layer) for layer in range(self.num_layers)]
 
-    def _load_layer(self, reader: ShardedReader, layer: int) -> GraniteMoeExperts:
+    def _load_layer(self, reader: ShardedReader, layer: int) -> torch.nn.Module:
         """Read this node's experts for one layer out of the big file (any set, sorted)."""
-        prefix = f"model.layers.{layer}.block_sparse_moe"
-        all_gate_up = reader.get_slice(f"{prefix}.input_linear.weight")
-        all_down = reader.get_slice(f"{prefix}.output_linear.weight")
-
-        gate_up = torch.cat([all_gate_up[e : e + 1] for e in self.experts], dim=0)
-        down = torch.cat([all_down[e : e + 1] for e in self.experts], dim=0)
+        gate_up, down = arch.load_experts(reader, self.model_config, layer, self.experts)
         device = _device()
         if device.type == "cpu":
             gate_up = gate_up.to(torch.float32)

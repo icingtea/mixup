@@ -10,12 +10,13 @@ loop.
 import logging
 import threading
 import time
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
-from transformers import GraniteMoeConfig
+from transformers import AutoConfig
 
 from mixup_core.constants import INTERNAL_PORT, MODEL_DIR
 from mixup_core.election import leader_projection
@@ -25,6 +26,7 @@ from mixup_core.runtime import ClusterView, RoutingTable
 from mixup_core.topology import cluster_view_from_config, validate_partition
 from mixup_core.types import GenerateRequest, GenerateResponse
 
+from . import arch
 from .memory import TieredExpertStore
 from .node import Node
 from .serialization import ExpertRequest, ExpertResponse
@@ -32,8 +34,8 @@ from .serialization import ExpertRequest, ExpertResponse
 logger = logging.getLogger(__name__)
 
 
-def _model_config() -> GraniteMoeConfig:
-    return GraniteMoeConfig.from_pretrained(MODEL_DIR)
+def _model_config() -> Any:
+    return AutoConfig.from_pretrained(MODEL_DIR)
 
 
 def build_app(node: Node) -> FastAPI:
@@ -241,7 +243,7 @@ def start() -> None:
     configure_logging()
     env = load_node_env()
     model_config = _model_config()
-    validate_partition(env.config, model_config.num_local_experts or 0)
+    validate_partition(env.config, arch.num_experts(model_config))
     view = cluster_view_from_config(env.config, profiles=env.profiles)
     # Fresh incarnation per boot (time-based): a restarted node is distinguishable from
     # its prior self, so peers revive it instead of treating its revival as stale gossip.

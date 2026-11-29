@@ -13,16 +13,17 @@ The wire is bf16; CPU nodes compute in fp32 and cast back (see ``model._expert_d
 
 import threading
 from pathlib import Path
+from typing import Any
 
 import torch
 from torch import Tensor
 from torch.nn import functional as F
-from transformers import GraniteMoeConfig
 
 from mixup_core.devices import DeviceProfile
 from mixup_core.residency import Residency, prefetch_threshold
 from mixup_core.tiers import Tier
 
+from . import arch
 from .model import ShardedReader, _device, _expert_dtype
 
 
@@ -32,7 +33,7 @@ class TieredExpertStore:
     def __init__(
         self,
         name: str,
-        model_config: GraniteMoeConfig,
+        model_config: Any,
         model_file: Path,
         profile: DeviceProfile,
         budget_bytes: int | None = None,
@@ -41,7 +42,7 @@ class TieredExpertStore:
         self.model_config = model_config
         self.model_file = model_file
         self.num_layers = model_config.num_hidden_layers
-        self.num_experts = model_config.num_local_experts or 0
+        self.num_experts = arch.num_experts(model_config)
         self.device = _device()
         self.dtype = _expert_dtype(self.device)
         self.execution_tier = Tier.GPU if self.device.type == "cuda" else Tier.CPU
@@ -68,10 +69,7 @@ class TieredExpertStore:
         return sorted(self.owned)
 
     def _expert_bytes(self) -> int:
-        hidden = self.model_config.hidden_size
-        inter = self.model_config.intermediate_size
-        # gate_up (2*inter*hidden) + down (hidden*inter) parameters.
-        params = 2 * inter * hidden + hidden * inter
+        params = arch.expert_params_per_layer(self.model_config)
         return params * (4 if self.dtype == torch.float32 else 2)
 
     def set_ownership(self, experts: list[int]) -> None:
@@ -104,13 +102,12 @@ class TieredExpertStore:
         return self._file
 
     def _load_from_disk(self, layer: int, expert: int) -> dict[str, Tensor]:
-        prefix = f"model.layers.{layer}.block_sparse_moe"
         reader = self._open()
-        gate_up = reader.get_slice(f"{prefix}.input_linear.weight")[expert : expert + 1]
-        down = reader.get_slice(f"{prefix}.output_linear.weight")[expert : expert + 1]
-        gate_up = gate_up.reshape(gate_up.shape[-2], gate_up.shape[-1]).to(self.device, self.dtype)
-        down = down.reshape(down.shape[-2], down.shape[-1]).to(self.device, self.dtype)
-        return {"gate_up": gate_up, "down": down}
+        gate_up, down = arch.load_expert(reader, self.model_config, layer, expert)
+        return {
+            "gate_up": gate_up.to(self.device, self.dtype),
+            "down": down.to(self.device, self.dtype),
+        }
 
     def _drop(self, key: tuple[int, int]) -> None:
         self._weights.pop(key, None)

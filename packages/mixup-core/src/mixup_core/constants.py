@@ -14,8 +14,8 @@ EXTERNAL_PORT_BASE = 9000   # central -> 9000 on the host, expert containers -> 
 
 # Model location inside the container (the host's models/ dir is mounted read-only here)
 MODEL_ROOT = Path("models")
-MODEL_NAME = "granite-3.1-3b-a800m-instruct"
-HF_MODEL_ID = "ibm-granite/granite-3.1-3b-a800m-instruct"
+MODEL_NAME = "Qwen1.5-MoE-A2.7B-Chat"
+HF_MODEL_ID = "Qwen/Qwen1.5-MoE-A2.7B-Chat"
 MODEL_DIR = MODEL_ROOT / MODEL_NAME
 MODEL_FILE = MODEL_DIR / "model.safetensors"
 
