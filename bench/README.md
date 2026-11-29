@@ -101,12 +101,25 @@ Configs: `bench_config.json` (3B), `bench_config_1b.json` (1B), budget variants 
 - Results: `bench/results_1b/` + `SUMMARY.md` (on completion).
 - Note: same timing artifacts expected in fault section (pre-fix harness).
 
-### Run 3 — 1B failover-focused — ⏳ QUEUED
+### Run 3 — 1B failover-focused — ✅ DONE (75 runs)
 - Model: 1B · Config: `bench_config_1b.json` · Harness: **fixed** (`--failover-only
   --failover-runs 15`, 128-token in-flight, kill→leader timing, balanced convergence).
-- 75 fault runs (15 × leader-failover, expert-failover-gpu-1, expert-failover-cpu-0,
-  rejoin-cpu-1, kill-all-experts).
 - Results: `bench/results_1b_failover/` + `SUMMARY.md`.
+- **Fault timings (median / mean, n=15 each):**
+  - leader-failover (kill→new leader): **11.17 s / 11.59 s** (10.5–12.6 s, tight).
+  - expert death gpu-1: **1.88 s / 2.88 s** (median 1.88 s; run 0 = 16.9 s cold-start outlier).
+  - expert death cpu-0: **1.80 s / 1.81 s** (1.64–2.08 s, tight).
+  - rejoin cpu-1: **15.48 s / 14.44 s** (median 15.5 s; one 3.5 s outlier).
+  - kill-all (leader solo): **7.53 s / 10.34 s** (6.9–24.6 s, variable — 4 nodes die).
+- Residency during failover surge: GPUs own ~11–12 experts (61–67% resident), CPUs ~4–5
+  (54–61% resident) — the over-assignment during failover is what drives eviction.
+- Expert compute: gpu-0 9.45 ms (offloading tax), gpu-1 3.66 ms, CPUs 3.4–3.9 ms; RTT ~3.4 ms.
+
+> **In-flight request caveat:** "completed: 2 / errored: 73" is misleading — for
+> expert-failover/rejoin the generation is still running when the record is written
+> (`in_flight_completed=None`), so it's counted as "errored". Only leader-failover (15/15
+> errored — the request dies with the leader) is meaningful. The expert/rejoin recovery
+> mid-flight is real but not yet captured; see fix note in Run 5+.
 
 ### Run 4 — 3B failover-focused — PLANNED
 - Model: 3B · Config: `bench_config.json` · Harness: fixed. Same 75-run failover suite.
