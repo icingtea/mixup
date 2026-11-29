@@ -120,6 +120,8 @@
             packages = [
               virtualenv
               pkgs.uv
+              pkgs.typst
+              pkgs.poppler-utils
             ];
             env = {
               UV_NO_SYNC = "1";
