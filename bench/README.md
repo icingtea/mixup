@@ -121,10 +121,30 @@ Configs: `bench_config.json` (3B), `bench_config_1b.json` (1B), budget variants 
 > errored — the request dies with the leader) is meaningful. The expert/rejoin recovery
 > mid-flight is real but not yet captured; see fix note in Run 5+.
 
-### Run 4 — 3B failover-focused — PLANNED
-- Model: 3B · Config: `bench_config.json` · Harness: fixed. Same 75-run failover suite.
+### Run 4 — 3B failover-focused — ✅ DONE (75 runs)
+- Model: 3B · Config: `bench_config.json` (40 experts, GPU 900 MB / CPU 3 GB) · Harness: fixed.
+- Results: `bench/results_3b_failover/` + `SUMMARY.md`.
+- **Fault timings (median, n=15 each):** leader-failover **11.19 s**; expert death gpu-1 **1.90 s**;
+  expert death cpu-0 **7.29 s** (mean 6.33 s, 1.7–13.4 s — cpu-0 owns ~10 experts, so reassign is slower);
+  rejoin cpu-1 **16.11 s**; kill-all solo **16.20 s** (6.4–24.6 s).
 
-### Run 5 — offloading budget sweep — PLANNED
+## 1B vs 3B failover comparison (median, n=15 each)
+
+| metric | 1B (32 exp) | 3B (40 exp) | interpretation |
+|---|---|---|---|
+| leader-failover (kill→new leader) | 11.17 s | 11.19 s | **model-independent** (dense reload + gossip) |
+| expert death gpu-1 | 1.88 s | 1.90 s | **model-independent** (gossip detection) |
+| expert death cpu-0 | 1.80 s | 7.29 s | **scales with # experts on the dead node** (~5 vs ~10) |
+| rejoin cpu-1 | 15.48 s | 16.11 s | ~model-independent (boot + gossip; experts load lazily) |
+| kill-all solo | 7.53 s | 16.20 s | **scales with total experts** (32 vs 40) |
+
+**Conclusion:** failover latency is dominated by gossip detection + node boot + dense-model
+reload (all model-size-independent). The only model-dependent parts are expert *reassignment*
+(expert-death scales with the dead node's expert count) and the leader's *solo* recovery
+(scales with total experts). Rejoin does **not** scale with model size because a node only
+needs a few experts loaded before the routing re-admits it — the rest load lazily.
+
+### Run 5 — offloading budget sweep — ⏳ RUNNING
 - Model: 3B · Config: GPU budget swept {600 MB, 900 MB, 1500 MB} (CPU 3 GB fixed).
 - `generation-medium` at each budget to measure residency % + throughput + expert latency
   vs budget (the offloading cost curve).
