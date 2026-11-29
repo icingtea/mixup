@@ -27,7 +27,7 @@
       "expert_per_ms": 0.06,
       "ram_bytes": 32740552704,
       "vram_bytes": 8082096128,
-      "expert_budget_bytes": 4000000000,
+      "expert_budget_bytes": 1000000000,
       "disk_read_mbps": 1057.0
     },
     "gpu-1": {
@@ -39,7 +39,7 @@
       "expert_per_ms": 0.06,
       "ram_bytes": 32740552704,
       "vram_bytes": 8082096128,
-      "expert_budget_bytes": 7000000000,
+      "expert_budget_bytes": 2000000000,
       "disk_read_mbps": 1057.0
     },
     "cpu-0": {
@@ -51,7 +51,7 @@
       "expert_per_ms": 3.0,
       "ram_bytes": 5368709120,
       "vram_bytes": null,
-      "expert_budget_bytes": 4500000000,
+      "expert_budget_bytes": 3000000000,
       "disk_read_mbps": 90.0
     },
     "cpu-1": {
@@ -63,7 +63,7 @@
       "expert_per_ms": 3.0,
       "ram_bytes": 5368709120,
       "vram_bytes": null,
-      "expert_budget_bytes": 4500000000,
+      "expert_budget_bytes": 3000000000,
       "disk_read_mbps": 90.0
     },
     "cpu-2": {
@@ -75,7 +75,7 @@
       "expert_per_ms": 3.0,
       "ram_bytes": 5368709120,
       "vram_bytes": null,
-      "expert_budget_bytes": 4500000000,
+      "expert_budget_bytes": 3000000000,
       "disk_read_mbps": 90.0
     }
   },
