@@ -1,0 +1,18 @@
+%%{init: {'flowchart': {'rankSpacing': 30, 'nodeSpacing': 14, 'wrappingWidth': 1000}}}%%
+flowchart TB
+  emb("token embedding"):::plain
+  subgraph block["<span class='mtab mtab-r'>× L layers</span>"]
+    direction TB
+    attn("RMSNorm → self-attention"):::navy
+    router("RMSNorm → router"):::ochre
+    experts("<span class='ex'>E1</span><span class='ex sel'>E2</span><span class='ex'>E3</span><span class='ex'>E4</span><span class='ex'>E5</span><span class='ex sel'>E6</span><span class='ex'>E7</span><span class='ex'>E8</span>"):::exrow
+    sum("Σ wᵢ · Eᵢ(x)"):::navy
+  end
+  head("LM head → next token"):::plain
+  emb --> attn
+  attn -- "<i>+ residual</i>" --> router
+  router -- "<i>top-k of E experts</i>" --> experts
+  experts --> sum
+  sum -- "<i>+ residual</i>" --> head
+  style block fill:transparent,stroke:#2b3a55,stroke-width:2px,stroke-dasharray:7 5
+  classDef exrow fill:#faf6ee,stroke:#9a8f82,stroke-width:1.5px,stroke-dasharray:2 5

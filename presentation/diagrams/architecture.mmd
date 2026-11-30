@@ -1,0 +1,13 @@
+%%{init: {'flowchart': {'rankSpacing': 80, 'nodeSpacing': 18}}}%%
+flowchart TB
+  leader("<b>Central node (leader)</b><br/><i>embeddings · self-attention · routers</i><br/><i>layer norms · LM head</i><br/>ExpertSlot(0..L−1) → dispatch"):::navy
+  g0("<b>gpu-0</b><br/><i>expert block</i>"):::navy
+  g1("<b>gpu-1</b><br/><i>expert block</i>"):::navy
+  c0("<b>cpu-0</b><br/><i>expert block</i>"):::cpu
+  c1("<b>cpu-1</b><br/><i>expert block</i>"):::cpu
+  c2("<b>cpu-2</b><br/><i>expert block</i>"):::cpu
+  leader <--> g0
+  leader <--> g1
+  leader <--> c0
+  leader <--> c1
+  leader <--> c2

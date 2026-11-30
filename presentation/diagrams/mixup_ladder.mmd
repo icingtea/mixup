@@ -1,0 +1,17 @@
+flowchart TB
+  subgraph cpu["<i>CPU-only device</i>"]
+    direction TB
+    cm("<b>CPU memory</b><br/><i>execution</i>"):::plain
+    cd("<b>Disk</b><br/><i>capacity only</i>"):::ochre
+    cm --> cd
+  end
+  subgraph gpu["<i>GPU-capable device</i>"]
+    direction TB
+    gw("<b>GPU workspace</b><br/><i>execution</i>"):::plain
+    gc("<b>GPU cache</b><br/><i>prefetch</i>"):::plain
+    gm("<b>CPU memory</b><br/><i>backing store</i>"):::plain
+    gd("<b>Disk</b><br/><i>capacity only</i>"):::ochre
+    gw --> gc --> gm --> gd
+  end
+  style cpu fill:transparent,stroke:#9a8f82,stroke-width:2px,stroke-dasharray:2 5
+  style gpu fill:transparent,stroke:#2b3a55,stroke-width:2px,stroke-dasharray:2 5

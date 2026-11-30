@@ -195,6 +195,7 @@
     body { background: #fff; overflow: visible; }
     #stage { position: static; transform: none !important; box-shadow: none; overflow: visible; }
     .slide { display: block; position: relative; width: 1280px; height: 720px; page-break-after: always; }
+    .slide:last-of-type { page-break-after: auto; }
     #notes-panel, #help { display: none !important; }
   }
 </style>
@@ -222,6 +223,31 @@
   </div>
   <aside class="notes"><b>⏱ 0:30</b> — One-sentence hook: we make large sparse models run on cheap,
     mixed hardware and survive crashes mid-generation.</aside>
+</section>
+
+<!-- ===================== 2 · BACKGROUND: MoE ===================== -->
+<section class="slide" data-section="Background">
+  <header><h2>Mixture of Experts</h2></header>
+  <div class="body">
+    <div class="row center">
+      <div class="col" style="flex:.95;">
+        <ul>
+          <li>A decoder is one <b>block repeated <em>L</em> times</b> (24 layers for Granite 1B and Qwen, 32 for Granite 3B).</li>
+          <li>Each block swaps the dense feed-forward layer for <b><em>E</em> experts</b>: small, independent MLPs.</li>
+          <li>Per token, a <b>router</b> scores every expert, keeps the <b>top-<em>k</em></b>, and mixes their outputs by routing weight.</li>
+        </ul>
+        <div class="note tint mt"><p class="eq" style="margin:0;"><b>y = Σ<sub>i ∈ top-k</sub> w<sub>i</sub> · E<sub>i</sub>(x)</b></p></div>
+        <div class="note solid mt"><span class="label">The catch</span>Only <em>k</em> of <em>E</em> experts run (e.g. 8 of 40), but all <em>E</em> must stay resident, in every one of the <em>L</em> layers.</div>
+      </div>
+      <div class="card fig dotted" style="flex:0 0 590px;">
+        <figure>
+          <img src="assets/fig/moe_structure.png" alt="MoE decoder block repeated L times" style="width:540px;max-width:100%;">
+        </figure>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:40</b> — Walk the diagram top to bottom. Stress the × L: the router and expert set
+    repeat in every layer, so memory scales with E × L even though compute only scales with k.</aside>
 </section>
 
 <!-- ===================== 2 · PROBLEM ===================== -->
@@ -271,15 +297,15 @@
         <div class="note warm mt"><span class="label">Common assumption</span>Homogeneous, memory-rich
           accelerators whose aggregate memory holds every expert.</div>
       </div>
-      <div class="col card fig dashed" style="flex:1.05;">
-        <div class="row" style="gap:14px;align-items:flex-end;">
-          <figure style="flex:0 0 172px;">
-            <img src="assets/fig/lit_ladder.svg" alt="CoMoE ladder" style="width:172px;">
+      <div class="card fig dashed" style="flex:0 0 610px;">
+        <div class="row" style="gap:14px;align-items:flex-end;justify-content:center;">
+          <figure style="flex:none;">
+            <img src="assets/fig/lit_ladder.png" alt="CoMoE ladder" style="height:348px;">
             <figcaption>CoMoE ends at CPU memory</figcaption>
           </figure>
-          <figure style="flex:1;">
-            <img src="assets/fig/mixup_ladder.svg" alt="mixup disk ladder" style="width:100%;">
-            <figcaption>mixup adds a disk tier</figcaption>
+          <figure style="flex:none;">
+            <img src="assets/fig/mixup_ladder.png" alt="mixup disk ladder" style="height:452px;">
+            <figcaption style="width:188px;">mixup adds a disk tier</figcaption>
           </figure>
         </div>
       </div>
@@ -305,7 +331,7 @@
       </div>
       <div class="col card fig dotted">
         <figure>
-          <img src="assets/fig/swim.svg" alt="SWIM detection" style="width:100%;">
+          <img src="assets/fig/swim.png" alt="SWIM detection" style="height:440px;">
           <figcaption>SWIM-style two-stage failure detection</figcaption>
         </figure>
       </div>
@@ -361,9 +387,9 @@
           <li>A replicated <b>routing table</b> maps each expert to (owner, slot, backup) under a monotonic epoch.</li>
         </ul>
       </div>
-      <div class="col card fig" style="flex:1.1;">
+      <div class="card fig" style="flex:0 0 660px;">
         <figure>
-          <img src="assets/fig/architecture.svg" alt="mixup topology" style="width:100%;">
+          <img src="assets/fig/architecture.png" alt="mixup topology" style="width:620px;">
           <figcaption>Central node dispatches top-<em>k</em> experts; expert nodes return partial sums.</figcaption>
         </figure>
       </div>
@@ -441,7 +467,7 @@ score = objective(best)
   <header><h2>Fault Tolerance</h2></header>
   <div class="body">
     <div class="row center">
-      <div class="col" style="flex:.95;">
+      <div class="col" style="flex:1.5;">
         <ul class="tight">
           <li><b>Detect</b> — SWIM-style gossip: suspect → indirect probe → dead after grace period.</li>
           <li><b>Elect</b> — monotonic epoch, GPU-first; leader keeps its own experts (leader-as-owner).</li>
@@ -449,15 +475,15 @@ score = objective(best)
           <li><b>Commit-before-emit</b> — replicate each token's KV to a quorum
             (<b>q = ⌊N/2⌋ + 1</b>) <em>before</em> emitting it.</li>
         </ul>
-        <div class="note solid mt"><span class="label">Guarantee</span>At most the in-flight token is
-          regenerated — no committed text is lost or duplicated.</div>
       </div>
-      <div class="col card fig" style="flex:1.05;">
-        <figure>
-          <img src="assets/fig/failover_pipeline.svg" alt="recovery pipeline" style="width:100%;">
-          <figcaption>End-to-end recovery path, from detection to resuming from the committed KV state.</figcaption>
-        </figure>
-      </div>
+      <div class="col note solid"><span class="label">Guarantee</span>At most the in-flight token is
+        regenerated — no committed text is lost or duplicated.</div>
+    </div>
+    <div class="card fig dotted mt">
+      <figure>
+        <img src="assets/fig/failover_pipeline.png" alt="recovery pipeline" style="width:100%;max-height:190px;object-fit:contain;">
+        <figcaption>End-to-end recovery path, from detection to resuming from the committed KV state.</figcaption>
+      </figure>
     </div>
   </div>
   <aside class="notes"><b>Takeaway:</b> Detect → elect → reassign → commit-before-emit.<br><b>⏱ 0:50</b> — Key result: failover is <em>detection-bound</em> (timeouts), not data-bound.</aside>
@@ -648,7 +674,7 @@ score = objective(best)
       </div>
     </div>
   </div>
-  <aside class="notes"><b>Takeaway:</b> First tokens pay the disk reload; Qwen never warms up.<br><b>⏱ 0:45</b> — Tie back: prefetch (Slide 7) is what hides the cold-start stall.</aside>
+  <aside class="notes"><b>Takeaway:</b> First tokens pay the disk reload; Qwen never warms up.<br><b>⏱ 0:45</b> — Tie back: prefetch (the Prefetching slide) is what hides the cold-start stall.</aside>
 </section>
 
 <!-- ===================== 16 · CONCLUSION ===================== -->

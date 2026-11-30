@@ -1,0 +1,16 @@
+%%{init: {'flowchart': {'rankSpacing': 34, 'nodeSpacing': 16}}}%%
+flowchart LR
+  h("<b>healthy</b>"):::plain
+  s("<b>suspect</b>"):::ochre
+  d("<b>dead</b>"):::ox
+  r("<b>reassign experts</b><br/><i>promote backups</i>"):::navy
+  e("<b>elect new leader</b><br/><i>(GPU first)</i><br/><i>→ load dense model</i>"):::navy
+  k("<b>resume from last<br/>committed KV</b>"):::solid
+  a("re-admit<br/>rejoined node"):::cpu
+  h -- "<i>ping times out</i>" --> s
+  s -- "<i>indirect probe fails</i>" --> d
+  d --> r
+  d -- "<i>was leader</i>" --> e
+  r --> k
+  e --> k
+  k --> a

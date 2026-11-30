@@ -1,0 +1,10 @@
+%%{init: {'flowchart': {'rankSpacing': 46}}}%%
+flowchart TB
+  A("<b>node A</b>"):::navy
+  C("<b>node C</b>"):::navy
+  B("<b>node B (failed)</b>"):::ox
+  X("<b><i>suspect → dead</i></b><br/><i>after grace period</i>"):::ox
+  A -- "① direct ping ✗ timeout" --> B
+  A -- "② ask C to probe B" --> C
+  C -- "③ indirect probe ✗" --> B
+  B -.-> X
