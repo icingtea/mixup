@@ -24,3 +24,10 @@ var/
 
 # SSH credentials (secrets)
 .ssh-credentials
+# Benchmark raw output (keep only curated SUMMARY.md docs)
+bench/results_*/logs/
+bench/results_*/ledger/
+bench/results_*/metrics/
+bench/results_*/runs.jsonl
+bench/results_*/state.json
+bench_config_budget_*.json

@@ -19,7 +19,8 @@ import copy
 
 import torch
 from torch import Tensor
-from transformers import GraniteMoeExperts, Qwen2MoeExperts
+from transformers.models.granitemoe.modeling_granitemoe import GraniteMoeExperts
+from transformers.models.qwen2_moe.modeling_qwen2_moe import Qwen2MoeExperts
 
 # --- config introspection -------------------------------------------------
 

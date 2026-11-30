@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>mixup — Distributed MoE Inference</title>
+<style>
+  :root {
+    --bg: #fbfcfd;
+    --ink: #16202c;
+    --muted: #55606e;
+    --faint: #8a95a3;
+    --accent: #1f5fa8;
+    --accent-2: #2e6da4;
+    --accent-soft: #e9f1f9;
+    --rule: #e4e9ef;
+    --good: #2e7d32;
+    --warn: #b9770e;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --serif: Georgia, "Times New Roman", serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body { height: 100%; }
+
+  body {
+    font-family: var(--sans);
+    color: var(--ink);
+    background: var(--bg);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* ---------- progress & chrome ---------- */
+  #progress {
+    position: fixed; top: 0; left: 0; height: 3px; width: 0;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width .3s ease; z-index: 60;
+  }
+
+  #counter {
+    position: fixed; right: 1.1rem; bottom: .9rem; z-index: 60;
+    font-size: .8rem; letter-spacing: .05em; color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  #deck-name {
+    position: fixed; left: 1.1rem; bottom: .9rem; z-index: 60;
+    font-size: .72rem; letter-spacing: .04em; color: var(--faint);
+  }
+
+  #hint {
+    position: fixed; left: 50%; bottom: .9rem; transform: translateX(-50%);
+    z-index: 60; font-size: .72rem; color: var(--faint);
+    transition: opacity .4s ease;
+  }
+
+  /* ---------- slides ---------- */
+  .slide {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; justify-content: center;
+    padding: 3.4rem 4.6rem 4.2rem;
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .28s ease, transform .28s ease;
+    transform: translateY(10px);
+  }
+  .slide.active {
+    opacity: 1; visibility: visible; pointer-events: auto;
+    transform: translateY(0);
+    z-index: 10;
+  }
+
+  .inner { width: 100%; max-width: 72rem; margin: 0 auto; }
+
+  .kicker {
+    font-size: .78rem; font-weight: 700; letter-spacing: .16em;
+    text-transform: uppercase; color: var(--accent);
+    margin-bottom: .55rem;
+  }
+
+  h1, h2 { font-family: var(--serif); font-weight: 600; color: var(--ink); }
+  h1 { font-size: 2.7rem; line-height: 1.12; margin-bottom: 1rem; }
+  h2 { font-size: 2rem; line-height: 1.15; margin-bottom: 1.05rem; }
+
+  .lead { font-size: 1.18rem; line-height: 1.5; color: var(--ink); }
+  p { font-size: 1.02rem; line-height: 1.5; color: var(--ink); }
+  p + p { margin-top: .55rem; }
+  .muted { color: var(--muted); }
+
+  ul { list-style: none; }
+  li { position: relative; padding-left: 1.25rem; margin: .42rem 0; font-size: 1.02rem; line-height: 1.42; }
+  li::before {
+    content: ""; position: absolute; left: .1rem; top: .55rem;
+    width: .5rem; height: .5rem; border-radius: 2px; background: var(--accent);
+  }
+  li.alt::before { background: var(--accent-2); }
+
+  strong { color: var(--accent-2); font-weight: 650; }
+  b { font-weight: 650; }
+
+  .pill {
+    display: inline-block; font-size: .8rem; font-weight: 650;
+    padding: .16rem .55rem; border-radius: 999px; margin-right: .3rem;
+    background: var(--accent-soft); color: var(--accent);
+  }
+
+  .callout {
+    margin-top: .9rem; padding: .8rem 1rem;
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft); border-radius: 0 6px 6px 0;
+    font-size: .98rem; line-height: 1.45;
+  }
+  .callout.warn { border-color: var(--warn); background: #fdf3e3; }
+
+  /* ---------- columns ---------- */
+  .cols { display: flex; gap: 2rem; align-items: center; }
+  .cols.top { align-items: flex-start; }
+  .col { flex: 1 1 0; min-width: 0; }
+
+  /* ---------- tables ---------- */
+  table { width: 100%; border-collapse: collapse; margin: .7rem 0; font-size: .95rem; }
+  th, td { padding: .48rem .6rem; text-align: center; border-bottom: 1px solid var(--rule); }
+  th {
+    background: var(--accent); color: #fff; font-weight: 600;
+    letter-spacing: .02em; font-size: .88rem;
+  }
+  th:first-child { border-top-left-radius: 6px; }
+  th:last-child { border-top-right-radius: 6px; }
+  tbody tr:nth-child(even) { background: #f3f6fa; }
+  td.row-label, th.row-label { text-align: left; font-weight: 600; color: var(--ink); }
+  td.hi { font-weight: 700; color: var(--accent-2); background: #eef4fb; }
+  tr.cliff td { background: #fff7e6 !important; font-weight: 600; }
+
+  .table-note { font-size: .82rem; color: var(--muted); margin-top: .15rem; }
+
+  /* ---------- figures ---------- */
+  .figure { text-align: center; }
+  .figure img {
+    max-width: 100%; max-height: 44vh; object-fit: contain;
+    border-radius: 6px;
+  }
+  .figcaption { font-size: .8rem; color: var(--muted); margin-top: .4rem; }
+  .two-figs { display: flex; gap: 1rem; align-items: center; }
+  .two-figs .figure { flex: 1; }
+  .two-figs img { max-height: 34vh; }
+
+  /* ---------- title slide ---------- */
+  .slide.title { text-align: center; justify-content: center; }
+  .slide.title .logo { height: 3.4rem; margin-bottom: 1.4rem; }
+  .slide.title h1 { font-size: 3rem; max-width: 58rem; margin: 0 auto 1.1rem; }
+  .slide.title .subtitle { font-size: 1.22rem; color: var(--muted); max-width: 46rem; margin: 0 auto 2rem; line-height: 1.5; }
+  .meta { display: inline-block; text-align: left; font-size: 1rem; line-height: 1.9; color: var(--ink); }
+  .meta .label { color: var(--faint); text-transform: uppercase; font-size: .72rem; letter-spacing: .1em; }
+  .pill-row { margin-bottom: 1.6rem; }
+
+  /* ---------- references ---------- */
+  .refs { font-size: .82rem; line-height: 1.55; color: var(--ink); }
+  .refs li { padding-left: 1.1rem; margin: .3rem 0; }
+  .refs li::before { width: .32rem; height: .32rem; border-radius: 50%; top: .52rem; }
+  .refs .n { color: var(--accent); font-weight: 650; }
+
+  /* ---------- notes ---------- */
+  .notes {
+    display: none; margin-top: 1rem; padding: .7rem .9rem;
+    background: #fff8e6; border: 1px solid #f0e0b8; border-radius: 8px;
+    font-size: .88rem; color: #6b5a24; line-height: 1.45;
+  }
+  body.show-notes .notes { display: block; }
+  .notes b { color: #6b5a24; }
+
+  /* ---------- help overlay ---------- */
+  #help {
+    position: fixed; inset: 0; z-index: 100; display: none;
+    background: rgba(10, 16, 24, .55); align-items: center; justify-content: center;
+  }
+  #help.show { display: flex; }
+  #help .card {
+    background: #fff; border-radius: 12px; padding: 2rem 2.4rem;
+    max-width: 34rem; box-shadow: 0 20px 60px rgba(0,0,0,.3);
+  }
+  #help .card h3 { margin-bottom: 1rem; font-family: var(--serif); }
+  #help .card kbd {
+    display: inline-block; min-width: 1.6rem; text-align: center;
+    background: #eef1f5; border: 1px solid #d7dde5; border-bottom-width: 2px;
+    border-radius: 5px; padding: .1rem .4rem; font-family: var(--sans); font-size: .8rem;
+  }
+  #help .card .row { display: flex; justify-content: space-between; margin: .45rem 0; font-size: .92rem; }
+
+  /* ---------- code ---------- */
+  pre.code {
+    font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+    background: #101a26; color: #dbe4ee; border-radius: 8px;
+    padding: .85rem 1rem; font-size: .8rem; line-height: 1.55;
+    overflow-x: auto; margin: .3rem 0 .5rem;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.05);
+  }
+  pre.code .k { color: #7fb3f0; }
+  pre.code .c { color: #71839b; font-style: italic; }
+
+  /* ---------- print ---------- */
+  @media print {
+    body { overflow: visible; }
+    .slide { position: relative; opacity: 1; visibility: visible; pointer-events: auto;
+             transform: none; page-break-after: always; height: 100vh; }
+    .slide.active { z-index: auto; }
+    #progress, #counter, #deck-name, #hint, #help { display: none !important; }
+    .notes { display: block !important; }
+  }
+</style>
+</head>
+<body>
+<div id="progress"></div>
+<div id="deck-name">mixup · B.Tech Project</div>
+<div id="counter"></div>
+<div id="hint">← → to navigate · ? for help</div>
+
+<div id="help">
+  <div class="card">
+    <h3>Navigation</h3>
+    <div class="row"><span>Next / previous</span><span><kbd>→</kbd> <kbd>←</kbd> or <kbd>Space</kbd></span></div>
+    <div class="row"><span>First / last slide</span><span><kbd>Home</kbd> / <kbd>End</kbd></span></div>
+    <div class="row"><span>Toggle speaker notes</span><span><kbd>n</kbd></span></div>
+    <div class="row"><span>Toggle fullscreen</span><span><kbd>f</kbd></span></div>
+    <div class="row"><span>Show this help</span><span><kbd>?</kbd></span></div>
+    <div class="row"><span>Close</span><span><kbd>Esc</kbd></span></div>
+  </div>
+</div>
+
+<!-- ===================== 1 · INTRODUCTION ===================== -->
+<section class="slide title active">
+  <img class="logo" src="assets/snu.svg" alt="SNU logo">
+  <h1>mixup</h1>
+  <div class="subtitle">A framework for distributed Mixture-of-Experts inference with expert
+    offloading and fault tolerance</div>
+  <div class="pill-row">
+    <span class="pill">placement</span><span class="pill">offloading</span><span class="pill">fault tolerance</span>
+  </div>
+  <div class="meta">
+    <div><span class="label">Students</span> &nbsp; Jia Khot (2310110491) · Lalit Maurya (2310110164)</div>
+    <div><span class="label">Supervisor</span> &nbsp; Dr. Archit Somani, Assistant Professor</div>
+    <div><span class="label">University</span> &nbsp; Shiv Nadar University, Delhi NCR — Dept. of CSE</div>
+  </div>
+  <aside class="notes"><b>⏱ 0:30</b> — One-sentence hook: we make large sparse models run on cheap,
+    mixed hardware and survive crashes mid-generation.</aside>
+</section>
+
+<!-- ===================== 2 · PROBLEM ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Problem Statement &amp; Motivation</div>
+    <h2>Big sparse models don't fit one device — and clusters fail</h2>
+    <p class="lead">MoE activates only a <strong>top-<em>k</em></strong> subset of experts per token —
+      but the <b>full expert set must still be resident</b> at inference time.</p>
+    <ul>
+      <li>The footprint is dominated by experts and <b>exceeds any single accelerator</b>.</li>
+      <li>Real clusters are <b>heterogeneous</b> (a few GPUs, many CPUs) and <b>fail</b>:
+        any node, including the coordinator, can die mid-generation.</li>
+    </ul>
+    <div class="cols" style="margin-top:1rem;">
+      <div class="col">
+        <div class="callout">Granite 3B-A800M ≈ <b>6.6 GB</b> fp16<br>Qwen1.5-MoE-A2.7B ≈ <b>27 GB</b> fp16</div>
+      </div>
+      <div class="col">
+        <div class="callout">vs. a testbed with only <b>4+4 GB GPU</b> + 15 GB CPU fast memory</div>
+      </div>
+    </div>
+    <p style="margin-top:1rem;"><span class="pill">1</span> Place experts under memory budgets
+      &nbsp; <span class="pill">2</span> Offload as pressure fluctuates
+      &nbsp; <span class="pill">3</span> Stay available when a node fails</p>
+  </div>
+  <aside class="notes"><b>⏱ 1:00</b> — Emphasise two axes: capacity (fit 27 GB in ~8 GB fast memory)
+    and availability (recover mid-generation).</aside>
+</section>
+
+<!-- ===================== 3 · LIT REVIEW 1 ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Literature Review · 1/2</div>
+    <h2>Parallelism &amp; offloading assume enough memory</h2>
+    <div class="cols top">
+      <div class="col">
+        <ul>
+          <li><b>DeepSpeed-MoE</b> ('22) — expert sharding + all-to-all; prunes/distils for memory.</li>
+          <li><b>Tutel</b> ('23), <b>FasterMoE</b> ('22) — adaptive parallelism, lighter dispatch.</li>
+          <li><b>MoE-Infinity</b> ('24) — experts cached in host/SSD, fetched on demand.</li>
+          <li><b>CoMoE</b> ('25) — storage ladder, offload-priority + eviction score, MLP prefetch;
+            <em>also merges experts</em>.</li>
+        </ul>
+        <div class="callout warn" style="margin-top:1rem;">Common assumption: homogeneous, memory-rich
+          accelerators whose aggregate memory holds every expert.</div>
+      </div>
+      <div class="col">
+        <div class="two-figs">
+          <figure class="figure">
+            <img src="assets/lit_ladder.png" alt="CoMoE ladder">
+            <figcaption class="figcaption">CoMoE ends at CPU memory</figcaption>
+          </figure>
+          <figure class="figure">
+            <img src="assets/mixup_ladder.png" alt="mixup disk ladder">
+            <figcaption class="figcaption">mixup adds a disk tier</figcaption>
+          </figure>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:45</b> — CoMoE is the direct ancestor of our offloading component.</aside>
+</section>
+
+<!-- ===================== 4 · LIT REVIEW 2 ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Literature Review · 2/2</div>
+    <h2>Fault tolerance is solved — but apart from placement</h2>
+    <div class="cols top">
+      <div class="col">
+        <ul>
+          <li><b>SWIM</b> ('02) — <em>suspect</em> only after a direct ping <b>and</b> an indirect
+            probe time out; <em>dead</em> after a further grace period.</li>
+          <li><b>Raft</b> ('14) — replicated ordered log, leader election, log matching
+            (heavier than serving needs).</li>
+        </ul>
+        <p style="margin-top:.9rem;">We take SWIM-style detection + a monotonic-epoch election to decide
+          <em>who</em> leads, and a lightweight commit quorum to decide <em>when</em> a token is safe to emit.</p>
+      </div>
+      <div class="col">
+        <figure class="figure">
+          <img src="assets/lit_swim.png" alt="SWIM detection">
+          <figcaption class="figcaption">SWIM-style two-stage failure detection</figcaption>
+        </figure>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:45</b> — The indirect probe distinguishes a <em>dead</em> node from a
+    <em>slow/partitioned</em> one without quadratic fan-out.</aside>
+</section>
+
+<!-- ===================== 5 · GAPS & NOVELTY ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Research Gaps &amp; Novelty</div>
+    <h2>First to combine placement, offloading, and fault tolerance</h2>
+    <table>
+      <thead><tr><th class="row-label">Capability</th><th>Expert parallelism</th><th>CoMoE / MoE-Infinity</th><th>SWIM / Raft</th><th>mixup</th></tr></thead>
+      <tbody>
+        <tr><td class="row-label">Distribution</td><td>✔</td><td>single device</td><td>—</td><td class="hi">✔ heterogeneous</td></tr>
+        <tr><td class="row-label">Memory pressure</td><td>✘</td><td>✔</td><td>—</td><td class="hi">✔ tiered offload</td></tr>
+        <tr><td class="row-label">Fault tolerance</td><td>✘</td><td>✘</td><td>✔ detect/consensus</td><td class="hi">✔ recovery</td></tr>
+      </tbody>
+    </table>
+    <div class="cols top" style="margin-top:1rem;">
+      <div class="col">
+        <h2 style="font-size:1.25rem;margin-bottom:.5rem;">Contributions</h2>
+        <ul>
+          <li><b>Budget-constrained placement</b> across heterogeneous GPUs + CPUs.</li>
+          <li><b>Multi-tier offloading</b> extended to disk and CPU-only devices.</li>
+          <li><b>Fault recovery</b> tied to placement and memory.</li>
+        </ul>
+      </div>
+      <div class="col">
+        <div class="callout">Model and router are <b>never modified</b> — output is bit-identical to an
+          unsharded reference; no retraining, distillation, or merging.</div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:45</b> — "First system to combine the three, for a single unmodified model."</aside>
+</section>
+
+<!-- ===================== 6 · METHODOLOGY: ARCHITECTURE ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Methodology · System Architecture</div>
+    <h2>Two roles, one replicated routing table</h2>
+    <div class="cols top">
+      <div class="col" style="flex:1.25;">
+        <ul>
+          <li><b>Leader</b> runs the dense layers (attention, router, norms, head) and owns the
+            autoregressive generation loop.</li>
+          <li><b>Expert nodes</b> hold disjoint expert blocks for every layer, served over HTTP.</li>
+          <li>Layers run sequentially; only expert computation is distributed.</li>
+          <li>A replicated <b>routing table</b> maps each expert to (owner, slot, backup) under a monotonic epoch.</li>
+        </ul>
+      </div>
+      <div class="col">
+        <figure class="figure">
+          <img src="assets/architecture.png" alt="mixup topology" style="max-height:52vh;">
+          <figcaption class="figcaption">Central node dispatches top-<em>k</em> experts; expert nodes return partial sums.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:50</b> — Point at the diagram; emphasise two roles + the routing table.</aside>
+</section>
+
+<!-- ===================== 7 · METHODOLOGY: PLACEMENT (HILL-CLIMB) ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Methodology · Placement</div>
+    <h2>A frequency seed, then hill-climbing to a local optimum</h2>
+    <div class="cols top">
+      <div class="col" style="flex:1.12;">
+        <p style="margin-bottom:.5rem;">Minimise the sampled tail latency, with memory as a <b>hard</b> constraint:</p>
+        <p style="text-align:center;font-size:1.12rem;margin:.3rem 0;"><b>min P₉₅(S) + β·C(S)/T + μ·V(S)</b></p>
+        <ul style="margin-top:.5rem;">
+          <li><b>Cost model</b>: t<sub>comp</sub>(d,n) = f<sub>d</sub> + n·p<sub>d</sub>; a layer's latency = its worst node.</li>
+          <li><b>Seed</b> (frequency-greedy): rank experts by activation mass, place the hottest on the fastest node, balancing expected load.</li>
+          <li><b>Improve</b> (hill-climb): move one expert at a time to a better node, accepting only strict improvements.</li>
+          <li><b>Deterministic</b>: 32 sampled tokens from recorded activations, fixed seed and iteration order.</li>
+        </ul>
+      </div>
+      <div class="col">
+        <pre class="code"><span class="c"># hill-climb from a frequency-greedy seed</span>
+best = greedy_seed(problem)
+score = objective(best)
+<span class="k">repeat</span> ≤ 50 passes:
+  <span class="k">for</span> e in experts:
+    <span class="k">for</span> d in nodes:
+      cand = move(best, e → d)
+      <span class="k">if</span> violates_budget(cand): <span class="k">continue</span>
+      <span class="k">if</span> objective(cand) &lt; score:
+        best, score = cand, objective(cand)
+  <span class="k">if</span> no move helped: <span class="k">break</span>   <span class="c"># local optimum</span></pre>
+        <p class="table-note">Budget violations are rejected outright — never folded into the objective as a soft penalty.</p>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:50</b> — Two phases: the greedy seed lands near the optimum; hill-climb polishes it. The hard budget keeps every candidate feasible.</aside>
+</section>
+
+<!-- ===================== 8 · METHODOLOGY: OFFLOADING & PREFETCH (2-LAYER MLP) ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Methodology · Offloading &amp; Prefetch</div>
+    <h2>A 2-layer MLP predicts the next layer's experts</h2>
+    <div class="cols top">
+      <div class="col">
+        <ul>
+          <li><b>Ladder</b> GPU → CPU → <b>disk</b> (disk is capacity-only; never executed from).</li>
+          <li><b>Eviction</b> score weighs predicted inactivity vs. recency &amp; importance.</li>
+          <li><b>Prefetch</b>: predict which experts fire at the <em>next</em> layer, and hide the disk load.</li>
+        </ul>
+        <div class="callout" style="margin-top:.7rem;">A node prefetches only experts whose predicted probability clears an
+          <b>adaptive threshold</b> θ<sub>pre</sub>. It drops as free memory grows, so prefetching
+          gets more aggressive with headroom — a prefetch miss just falls back to a blocking load.</div>
+      </div>
+      <div class="col">
+        <p style="text-align:center;margin-bottom:.5rem;font-size:1.05rem;">
+          <b>p(e<sup>l+1</sup>) = σ( W₂ · ReLU( W₁·x + b₁ ) + b₂ )</b>
+        </p>
+        <p style="text-align:center;font-size:.9rem;" class="muted">
+          x = [ h<sub>t</sub> ; one-hot(top-k at layer l) ; 1 ]<br>
+          W₁ : 64 × (d + E + 1) &nbsp;&nbsp; W₂ : E × 64
+        </p>
+        <ul style="margin-top:.6rem;">
+          <li>Per-expert <b>next-layer activation probability</b> (one sigmoid output per expert).</li>
+          <li>Trained <b>online</b> with binary cross-entropy SGD against the router's actual next-layer top-k.</li>
+          <li>Logistic regression (default) reaches top-3 0.78; the MLP matches it, at higher cost.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:50</b> — This is CoMoE's predictor, reused unchanged. Emphasise the features: current hidden state + which experts just fired.</aside>
+</section>
+
+<!-- ===================== 9 · METHODOLOGY: FAULT TOLERANCE ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Methodology · Fault Tolerance</div>
+    <h2>Detect → elect → reassign → commit-before-emit</h2>
+    <div class="cols top">
+      <div class="col">
+        <ul>
+          <li><b>Detect</b> — SWIM-style gossip: suspect → indirect probe → dead after grace period.</li>
+          <li><b>Elect</b> — monotonic epoch, GPU-first; leader keeps its own experts (leader-as-owner).</li>
+          <li><b>Reassign</b> — promote each dead expert's backup; re-admit restarted nodes.</li>
+          <li><b>Commit-before-emit</b> — replicate each token's KV to a quorum
+            (<b>q = ⌊N/2⌋ + 1</b>) <em>before</em> emitting it.</li>
+        </ul>
+        <div class="callout" style="margin-top:1rem;"><b>Guarantee:</b> at most the in-flight token is
+          regenerated — no committed text is lost or duplicated.</div>
+      </div>
+      <div class="col">
+        <figure class="figure">
+          <img src="assets/failover_pipeline.png" alt="recovery pipeline" style="max-height:46vh;">
+          <figcaption class="figcaption">End-to-end recovery path, from detection to resuming from the committed KV state.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:50</b> — Key result: failover is <em>detection-bound</em> (timeouts), not data-bound.</aside>
+</section>
+
+<!-- ===================== 10 · DATASET & SETUP ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Dataset, Results &amp; Evaluation · Setup</div>
+    <h2>Three model scales on a 5-node heterogeneous testbed</h2>
+    <table>
+      <thead><tr><th class="row-label">Model</th><th>Total</th><th>Active</th><th>Experts</th><th>Top-k</th><th>Layers</th><th>fp16</th></tr></thead>
+      <tbody>
+        <tr><td class="row-label">Granite 1B-A400M</td><td>1.3 B</td><td>400 M</td><td>32</td><td>8</td><td>24</td><td>2.6 GB</td></tr>
+        <tr><td class="row-label">Granite 3B-A800M</td><td>3.3 B</td><td>800 M</td><td>40</td><td>8</td><td>32</td><td>6.6 GB</td></tr>
+        <tr><td class="row-label">Qwen1.5-MoE-A2.7B</td><td>14.3 B</td><td>2.7 B</td><td>60</td><td>4</td><td>24</td><td class="hi">27 GB</td></tr>
+      </tbody>
+    </table>
+    <p style="margin-top:.6rem;"><b>Cluster (5 nodes, one host):</b> 2 × RTX 5060 GPU (4 GB VRAM) + 3 × CPU
+      (4 cores, 5 GB RAM).</p>
+    <p><b>Workloads:</b> generation at 32 / 128 / 512 tokens · fault injection (leader kill, expert kill,
+      kill-all, rejoin) · per-GPU budget sweep.</p>
+    <div class="table-note">"Dataset" = model checkpoints + generation workloads — this is an inference/serving
+      study, not a training study.</div>
+  </div>
+  <aside class="notes"><b>⏱ 0:45</b> — Qwen (27 GB) is several × the cluster's fast memory → stress-test for offloading + recovery.</aside>
+</section>
+
+<!-- ===================== 11 · RESULTS: THROUGHPUT ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Results · Throughput</div>
+    <h2>Throughput is governed by residency, not just compute</h2>
+    <table>
+      <thead><tr><th class="row-label">Scenario</th><th>1B-A400M</th><th>3B-A800M</th><th>Qwen 14.3B</th></tr></thead>
+      <tbody>
+        <tr><td class="row-label">small (32 tok)</td><td>2.42</td><td>0.83</td><td>0.35</td></tr>
+        <tr><td class="row-label">medium (128 tok)</td><td>2.80</td><td>1.06</td><td>0.32</td></tr>
+        <tr><td class="row-label">large (512 tok)</td><td>2.68</td><td>1.25</td><td>0.26</td></tr>
+      </tbody>
+    </table>
+    <p class="table-note">Tokens/second, median.</p>
+    <ul style="margin-top:.5rem;">
+      <li>1B → 3B: ~2× per-expert compute → roughly half the throughput.</li>
+      <li>3B → Qwen: another <b>~10× drop</b> — experts overflow fast memory (residency 7–29%), so every token pays disk reloads.</li>
+    </ul>
+    <div class="callout"><b>Vs. existing approaches:</b> the 14.3 B drop mirrors MoE-Infinity's finding that
+      eager serving degrades sharply once experts no longer fit fast memory (they report 3–16× from caching).
+      Direct head-to-head vs. vLLM/CoMoE is future work.</div>
+  </div>
+  <aside class="notes"><b>⏱ 0:45</b> — One takeaway: throughput tracks residency.</aside>
+</section>
+
+<!-- ===================== 12 · RESULTS: ROUND-TRIP ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Results · Per-Expert Round-trip</div>
+    <h2>The offloading tax shows up as compute time</h2>
+    <div class="cols top">
+      <div class="col" style="flex:1.15;">
+        <table>
+          <thead><tr><th class="row-label">Model</th><th>Compute</th><th>Network</th><th>Serialise</th><th>Total</th></tr></thead>
+          <tbody>
+            <tr><td class="row-label">1B-A400M</td><td>3.65</td><td>3.25</td><td>0.99</td><td>6.91</td></tr>
+            <tr><td class="row-label">3B-A800M</td><td>6.78</td><td>4.10</td><td>1.81</td><td>10.88</td></tr>
+            <tr><td class="row-label">Qwen 14.3B</td><td class="hi">64.51</td><td>5.19</td><td>1.99</td><td class="hi">69.70</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">Mean ms per expert request.</p>
+        <ul style="margin-top:.4rem;">
+          <li>1B <b>communication-bound</b> (40%) → 3B <b>compute-bound</b> (52%) → Qwen <b>92% compute</b>.</li>
+          <li>Compute grows 3.7 → 6.8 → 64.5 ms; network barely moves (3.3 → 5.2 ms).</li>
+        </ul>
+      </div>
+      <div class="col">
+        <figure class="figure">
+          <img src="assets/roundtrip.png" alt="round-trip composition">
+        </figure>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:40</b> — "The offloading tax shows up as compute time, not network."</aside>
+</section>
+
+<!-- ===================== 13 · RESULTS: FAULT INJECTION ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Results · Fault Injection</div>
+    <h2>Leader failover is flat; recovery of experts grows with size</h2>
+    <div class="cols top">
+      <div class="col" style="flex:1.15;">
+        <table>
+          <thead><tr><th class="row-label">Scenario</th><th>1B (32 exp)</th><th>3B (40 exp)</th><th>Qwen (60 exp)</th></tr></thead>
+          <tbody>
+            <tr><td class="row-label">leader fail-over</td><td>11.17</td><td>11.19</td><td>10.69</td></tr>
+            <tr><td class="row-label">expert death (GPU)</td><td>1.88</td><td>1.90</td><td class="hi">4.27</td></tr>
+            <tr><td class="row-label">expert death (CPU)</td><td>1.80</td><td>7.29</td><td>1.58</td></tr>
+            <tr><td class="row-label">node rejoin</td><td>15.48</td><td>16.11</td><td class="hi">24.29</td></tr>
+            <tr><td class="row-label">kill all experts</td><td>7.53</td><td>16.20</td><td>15.19</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">Median seconds, 15 runs each.</p>
+      </div>
+      <div class="col">
+        <figure class="figure">
+          <img src="assets/failover_scaling.png" alt="recovery vs model size">
+        </figure>
+      </div>
+    </div>
+    <ul style="margin-top:.4rem;">
+      <li><b>Leader fail-over ~11 s at all scales</b> — detection timeouts + dense-model reload, not expert count.</li>
+      <li>Expert death ~doubles at 14.3 B (396 MB expert is slower to reassign); in-flight requests are retried.</li>
+    </ul>
+  </div>
+  <aside class="notes"><b>⏱ 0:50</b> — Highlight the flat leader line → "detection-bound, not data-bound".</aside>
+</section>
+
+<!-- ===================== 14 · RESULTS: OFFLOADING CLIFF ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Results · Offloading Cliff</div>
+    <h2>A crisp cliff at ~1.2 GB per GPU</h2>
+    <div class="cols top">
+      <div class="col" style="flex:1.15;">
+        <table>
+          <thead><tr><th class="row-label">GPU budget</th><th>Throughput (tok/s)</th><th>GPU resident %</th><th>Server (ms)</th></tr></thead>
+          <tbody>
+            <tr><td class="row-label">300 MB</td><td>1.10</td><td>18</td><td>7.22</td></tr>
+            <tr><td class="row-label">600 MB</td><td>1.04</td><td>31</td><td>8.28</td></tr>
+            <tr><td class="row-label">900 MB</td><td>0.97</td><td>42</td><td>8.23</td></tr>
+            <tr class="cliff"><td class="row-label">1200 MB</td><td>1.57</td><td>84</td><td>4.06</td></tr>
+            <tr><td class="row-label">1500 MB</td><td>1.71</td><td>96</td><td>3.55</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">3B model, 128 tokens, 10 runs each.</p>
+      </div>
+      <div class="col">
+        <figure class="figure">
+          <img src="assets/budget_sweep.png" alt="budget sweep">
+        </figure>
+      </div>
+    </div>
+    <ul style="margin-top:.4rem;">
+      <li>Below the cliff: occupancy &lt; 50%, compute &gt;2×, throughput −40%.</li>
+      <li><b>Qwen sits permanently below this cliff</b> at any budget — the offloading regime made permanent.</li>
+    </ul>
+  </div>
+  <aside class="notes"><b>⏱ 0:45</b> — "The cliff is the correct operating point for capacity planning."</aside>
+</section>
+
+<!-- ===================== 15 · RESULTS: SCALING & COLD START ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Results · Scaling &amp; Cold Start</div>
+    <h2>First tokens pay the disk reload; Qwen never warms up</h2>
+    <div class="cols top">
+      <div class="col" style="flex:1.15;">
+        <table>
+          <thead><tr><th class="row-label">Model</th><th>Cold (first 8 tok)</th><th>Steady (128+)</th></tr></thead>
+          <tbody>
+            <tr><td class="row-label">1B-A400M</td><td>22.4 ms</td><td>3.5 ms</td></tr>
+            <tr><td class="row-label">3B-A800M</td><td>23.9 ms</td><td>6.6 ms</td></tr>
+            <tr><td class="row-label">Qwen 14.3B</td><td class="hi">155.9 ms</td><td class="hi">62.7 ms</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">Per-expert server time.</p>
+        <ul style="margin-top:.4rem;">
+          <li>First tokens are ~an order of magnitude slower while the cache warms from disk.</li>
+          <li><b>Tail latency:</b> median 2–5 ms, p99 40–93 ms (20–40× tail).</li>
+          <li><b>Load:</b> 1B → GPUs serve 63% of requests; 3B → only 45% (budgets push load onto CPUs).</li>
+        </ul>
+      </div>
+      <div class="col">
+        <figure class="figure">
+          <img src="assets/warmup.png" alt="cold start warm-up">
+        </figure>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:45</b> — Tie back: prefetch (Slide 7) is what hides the cold-start stall.</aside>
+</section>
+
+<!-- ===================== 16 · CONCLUSION ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">Conclusion &amp; Future Directions</div>
+    <h2>Feasible, quantified, and a clear path forward</h2>
+    <div class="cols top">
+      <div class="col">
+        <h2 style="font-size:1.2rem;margin-bottom:.4rem;">Findings</h2>
+        <ul>
+          <li>Placement converges to a budget-constrained, latency-aware assignment.</li>
+          <li>Fault recovery is <b>detection-bound</b> until the model outgrows fast memory
+            (leader ~11 s; expert death → ~4 s, rejoin → ~24 s at 14.3 B).</li>
+          <li>Offloading shows a <b>crisp cliff (~1.2 GB/GPU)</b>; below it throughput −40%.</li>
+          <li>A 27 GB model served on a 4+4 GB GPU / 15 GB CPU pool.</li>
+        </ul>
+      </div>
+      <div class="col">
+        <h2 style="font-size:1.2rem;margin-bottom:.4rem;">Future work</h2>
+        <ul>
+          <li><b>Expert aggregation</b> (CoMoE's other half) for larger models.</li>
+          <li><b>Substitution error-correction</b> on a prefetch miss.</li>
+          <li><b>Compiled hot path</b> (Rust/Go) + raw TCP/gRPC data plane.</li>
+          <li><b>Real distributed cluster</b> over a low-latency LAN.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <aside class="notes"><b>⏱ 0:45</b> — End on the "one number" story: 11 s failover, ~1.2 GB cliff, 27 GB model.</aside>
+</section>
+
+<!-- ===================== 17 · REFERENCES ===================== -->
+<section class="slide">
+  <div class="inner">
+    <div class="kicker">References</div>
+    <h2>Selected references</h2>
+    <ul class="refs">
+      <li><span class="n">[1]</span> N. Shazeer et al., "Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer," <i>ICLR</i>, 2017.</li>
+      <li><span class="n">[2]</span> D. Lepikhin et al., "GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding," <i>ICLR</i>, 2021.</li>
+      <li><span class="n">[3]</span> W. Fedus, B. Zoph, N. Shazeer, "Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity," <i>JMLR</i>, 2022.</li>
+      <li><span class="n">[4]</span> A. Q. Jiang et al., "Mixtral of Experts," <i>arXiv:2401.04088</i>, 2024.</li>
+      <li><span class="n">[5]</span> IBM Research, "Granite 3.1 Language Models," Hugging Face, 2024.</li>
+      <li><span class="n">[6]</span> S. Rajbhandari et al., "DeepSpeed-MoE: Advancing MoE Inference and Training…," <i>ICML</i>, 2022.</li>
+      <li><span class="n">[7]</span> C. Hwang et al., "Tutel: Adaptive Mixture-of-Experts at Scale," <i>MLSys</i>, 2023.</li>
+      <li><span class="n">[8]</span> J. He et al., "FasterMoE: Modeling and Optimizing Training of Large-Scale Dynamic Pre-Trained Models," <i>PPoPP</i>, 2022.</li>
+      <li><span class="n">[9]</span> L. Xue et al., "MoE-Infinity: Efficient MoE Inference on Personal Machines…," <i>arXiv:2401.14361</i>, 2024.</li>
+      <li><span class="n">[10]</span> M. Li et al., "CoMoE: Collaborative Optimization of Expert Aggregation and Offloading…," <i>arXiv:2508.09208</i>, 2025.</li>
+      <li><span class="n">[11]</span> A. Das, I. Gupta, A. Motivala, "SWIM: Scalable Weakly-consistent Infection-style Process Group Membership Protocol," <i>DSN</i>, 2002.</li>
+      <li><span class="n">[12]</span> D. Ongaro, J. Ousterhout, "In Search of an Understandable Consensus Algorithm," <i>USENIX ATC</i>, 2014.</li>
+    </ul>
+  </div>
+</section>
+
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var i = 0;
+  var progress = document.getElementById('progress');
+  var counter = document.getElementById('counter');
+  var hint = document.getElementById('hint');
+  var help = document.getElementById('help');
+
+  function render() {
+    slides.forEach(function (s, idx) { s.classList.toggle('active', idx === i); });
+    progress.style.width = ((i + 1) / slides.length * 100) + '%';
+    counter.textContent = (i + 1) + ' / ' + slides.length;
+  }
+
+  function go(n) {
+    i = Math.max(0, Math.min(slides.length - 1, n));
+    render();
+  }
+
+  document.addEventListener('keydown', function (e) {
+    switch (e.key) {
+      case 'ArrowRight': case 'ArrowDown': case 'PageDown': case ' ':
+        e.preventDefault(); go(i + 1); break;
+      case 'ArrowLeft': case 'ArrowUp': case 'PageUp':
+        e.preventDefault(); go(i - 1); break;
+      case 'Home': e.preventDefault(); go(0); break;
+      case 'End': e.preventDefault(); go(slides.length - 1); break;
+      case 'n': case 'N':
+        document.body.classList.toggle('show-notes'); break;
+      case 'f': case 'F':
+        if (document.fullscreenElement) document.exitFullscreen();
+        else document.documentElement.requestFullscreen();
+        break;
+      case '?':
+        help.classList.toggle('show'); break;
+      case 'Escape':
+        help.classList.remove('show'); break;
+    }
+  });
+
+  // click to advance (ignore clicks on links/help)
+  document.addEventListener('click', function (e) {
+    if (help.classList.contains('show')) return;
+    if (e.target.closest('a, kbd, #help')) return;
+    if (e.clientX > window.innerWidth * 0.6) go(i + 1);
+    else go(i - 1);
+  });
+
+  // hide hint after a few seconds
+  setTimeout(function () { hint.style.opacity = '0'; }, 6000);
+
+  render();
+})();
+</script>
+</body>
+</html>
